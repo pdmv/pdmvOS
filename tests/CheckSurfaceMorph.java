@@ -20,6 +20,13 @@ public final class CheckSurfaceMorph {
         near(SurfaceMorph.artworkProgress(-.007f),-.007f,"return must preserve signed momentum");
         near(SurfaceMorph.artworkCornerExponent(0f),3.05f,"endpoint must match native tile shape");
         near(SurfaceMorph.artworkCornerExponent(.18f),2f,"large surface stays round-rect");
+        for(int i=-5;i<=105;i++)for(boolean opening:new boolean[]{false,true}){
+            float[] normal=new float[12],detail=new float[12];
+            SurfaceMorph.resolveRenderFrame(560,650,812,792,i/100f,opening,0xff203040,508,288,normal);
+            SurfaceMorph.resolveRenderFrame(560,650,812,792,i/100f,opening,0xff203040,1016,576,detail);
+            for(int j=0;j<8;j++)near(detail[j],normal[j],"texture resolution changed motion geometry");
+            for(int j=8;j<12;j++)near(detail[j],normal[j]*2,"high detail crop changed composition");
+        }
         float last=3.05f;
         for(int i=0;i<=180;i++){
             float exponent=SurfaceMorph.artworkCornerExponent(i/1000f);

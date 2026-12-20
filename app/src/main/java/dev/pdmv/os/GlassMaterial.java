@@ -13,6 +13,33 @@ final class GlassMaterial {
     private final Matrix matrix=new Matrix();
     private final Matrix samplingFrame=new Matrix(),canvasTransform=new Matrix();
     private final Matrix inverseTransform=new Matrix(),anchoredSample=new Matrix();
+    // Diffuse transmission lifts deep shadows and compresses bright backgrounds
+    // without baking a wallpaper-specific colour into the glass.
+    private final ColorMatrixColorFilter shellTransmission=new ColorMatrixColorFilter(new float[]{
+        .88f,0,0,0,12f, 0,.88f,0,0,12f, 0,0,.88f,0,12f, 0,0,0,1,0});
+    private boolean samplingShell;
+    private static final float POPUP_COVERAGE=.97f;
+    private static final int POPUP_GLAZE=0x18ffffff;
+    private final Path popupClip=new Path();
+    private final BitmapShader surfaceDither=createSurfaceDither();
+    private int captureDepth;
+    void beginCapture(){captureDepth++;}
+    void endCapture(){captureDepth--;}
+    private static BitmapShader createSurfaceDither(){
+        // Fixed ordered noise at the output pixel scale, not at the 1/8-sized
+        // capture scale. It breaks 8-bit colour plateaus without temporal grain.
+        int[] bayer={0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,
+            12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,
+            3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,
+            15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21};
+        int[] pixels=new int[64];
+        for(int i=0;i<pixels.length;i++){
+            int value=bayer[i]-32,alpha=Math.abs(value)>=16?2:1;
+            pixels[i]=(alpha<<24)|(value<0?0:0x00ffffff);
+        }
+        Bitmap noise=Bitmap.createBitmap(pixels,8,8,Bitmap.Config.ARGB_8888);noise.prepareToDraw();
+        return new BitmapShader(noise,Shader.TileMode.REPEAT,Shader.TileMode.REPEAT);
+    }
     // Record the wallpaper coordinate system before any floating surface moves.
     // Each draw pass supplies its own frame, including offscreen scene preparation.
     @SuppressWarnings("deprecation")
@@ -78,21 +105,32 @@ final class GlassMaterial {
         drawBackdrop(c,x,y,w,h,r,kind,sampleX,sampleY,1f);
         drawDecorationOnly(c,x,y,w,h,r,kind);
     }
+    // Toast keeps its captured scene, while sharing Dock's optical decoration.
+    private static int decorationKind(int kind){return kind==4?0:Math.max(0,Math.min(4,kind));}
+    private static int coatingKind(int kind){return kind==3?0:kind;}
+    private float shellCoverage(){return .9f*(.97f+.03f*sceneBlur);}
     void drawBackdrop(Canvas c,float x,float y,float w,float h,float r,int kind,float sampleX,float sampleY,float strength){
         int k=Math.max(0,Math.min(4,kind));
         if(k==1)return;
         if(k==3||k==4){
             Bitmap image=k==3?menuBackdrop:toastBackdrop;
             // Until the actual scene is ready, transmit it directly instead of substituting wallpaper.
-            if(image!=null)sample(c,image,k==3?4:3,x,y,w,h,r,sampleX,sampleY,strength);
+            if(image!=null){
+                samplingShell=true;
+                try{sample(c,image,k==3?4:3,x,y,w,h,r,sampleX,sampleY,strength*(k==4?shellCoverage():POPUP_COVERAGE));}
+                finally{samplingShell=false;}
+            }
             return;
         }
         if(k==0||k==2){
-            // Dock and header pills share the same glass transmission. Blend
-            // preblurred scene scales without moving the wallpaper sample.
-            sample(c,wallpapers.frost(0),0,x,y,w,h,r,sampleX,sampleY,.28f*(1-sceneBlur));
-            sample(c,wallpapers.frost(1),1,x,y,w,h,r,sampleX,sampleY,.625f*(1-sceneBlur));
-            sample(c,wallpapers.frost(2),2,x,y,w,h,r,sampleX,sampleY,.76f*sceneBlur);
+            // Reduce the original frost coverage by 10% at every drawer position.
+            // Compensate source-over so both blur contributions retain their ratio.
+            samplingShell=true;
+            try{
+                float deep=.9f*sceneBlur;
+                sample(c,wallpapers.frost(1),1,x,y,w,h,r,sampleX,sampleY,(shellCoverage()-deep)/(1-deep));
+                sample(c,wallpapers.frost(2),2,x,y,w,h,r,sampleX,sampleY,deep);
+            }finally{samplingShell=false;}
             return;
         }
     }
@@ -102,6 +140,7 @@ final class GlassMaterial {
         p.reset();p.setAntiAlias(true);p.setDither(true);p.setColor(tint);p.setAlpha(Math.round(196f*focus));
         shape.draw(c,x,y,size,size,size/2f,p);
         drawRimAlpha(c,x,y,size,size,size/2f,1,focus);
+        drawSurfaceDither(c,x,y,size,size,size/2f,1,focus);
     }
     private void sample(Canvas c,Bitmap image,int slot,float x,float y,float w,float h,float r,float sampleX,float sampleY,float opacity){
         if(image==null||image.isRecycled()||opacity<.001f)return;
@@ -130,9 +169,10 @@ final class GlassMaterial {
             matrix.postTranslate(-x,-y);matrix.postScale(Math.max(1,Math.round(w))/w,Math.max(1,Math.round(h))/h);
         }
         shaders[slot].setLocalMatrix(matrix);
-        p.reset();p.setAntiAlias(true);p.setFilterBitmap(true);p.setShader(shaders[slot]);p.setAlpha(Math.round(255*opacity));
+        p.reset();p.setAntiAlias(true);p.setDither(true);p.setFilterBitmap(true);p.setShader(shaders[slot]);p.setAlpha(Math.round(255*opacity));
+        if(samplingShell)p.setColorFilter(shellTransmission);
         drawMaterialShape(c,x,y,w,h,r,popup);
-        p.setShader(null);
+        p.setShader(null);p.setColorFilter(null);
     }
     private void drawMaterialShape(Canvas c,float x,float y,float w,float h,float r,boolean popup){
         // Circular arcs make the popup contour a true offset of its capsule items.
@@ -144,13 +184,32 @@ final class GlassMaterial {
     boolean hasLiveRims(){return liveRims;}
     void drawDecorationOnly(Canvas c,float x,float y,float w,float h,float r,int kind){
         int k=Math.max(0,Math.min(4,kind));
-        if(k==1||k==3){
+        if(k==1){
             drawItem(c,x,y,w,h,r,k,1f);
+            drawSurfaceDither(c,x,y,w,h,r,k,1f);
             return;
         }
-        if(!liveRims){drawStaticDecoration(c,x,y,w,h,r,kind);return;}
-        drawCachedDecoration(c,x,y,w,h,r,kind,false);
-        drawRim(c,x,y,w,h,r,kind);
+        if(!liveRims)drawStaticDecoration(c,x,y,w,h,r,kind);
+        else{
+            drawCachedDecoration(c,x,y,w,h,r,kind,false);
+            drawRim(c,x,y,w,h,r,kind);
+        }
+        drawSurfaceDither(c,x,y,w,h,r,k,1f);
+    }
+    private void drawSurfaceDither(Canvas c,float x,float y,float w,float h,float r,int kind,float alpha){
+        if(captureDepth>0||alpha<.001f)return;
+        c.getMatrix(canvasTransform);
+        matrix.setTranslate(0,-nativeOffsetY);
+        if(canvasTransform.invert(inverseTransform)){
+            anchoredSample.setConcat(inverseTransform,samplingFrame);matrix.setConcat(anchoredSample,matrix);
+        }
+        boolean popup=kind==3;
+        if(!popup&&r<Math.min(w,h)*.5f-.25f){
+            matrix.postTranslate(-x,-y);matrix.postScale(Math.max(1,Math.round(w))/w,Math.max(1,Math.round(h))/h);
+        }
+        surfaceDither.setLocalMatrix(matrix);
+        p.reset();p.setAntiAlias(true);p.setShader(surfaceDither);p.setAlpha(Math.round(255*UiGeometry.clamp(alpha,0f,1f)));
+        drawMaterialShape(c,x,y,w,h,r,popup);p.setShader(null);
     }
     void drawItem(Canvas c,float x,float y,float w,float h,float r,float alpha){
         drawItem(c,x,y,w,h,r,1,alpha);
@@ -175,14 +234,15 @@ final class GlassMaterial {
         drawCachedDecoration(c,x,y,w,h,r,kind,true);
     }
     private void drawCachedDecoration(Canvas c,float x,float y,float w,float h,float r,int kind,boolean rim){
+        kind=decorationKind(kind);
         int k=Math.max(0,Math.min(4,kind));
-        if(!rim&&(k==1||k==3)){
+        if(!rim&&k==1){
             p.reset();p.setAntiAlias(true);
             p.setColor(SMOKE[k]);drawMaterialShape(c,x,y,w,h,r,k==3);
             p.setColor(GLAZE[k]);drawMaterialShape(c,x,y,w,h,r,k==3);p.setAlpha(255);
             return;
         }
-        if((kind==4||kind==2)&&r>=h*.5f-.25f){
+        if((kind==0||kind==2)&&r>=h*.5f-.25f){
             int cap=(int)Math.ceil(h),middle=8;
             if(w>=2*cap+middle){
                 // Toast and header pill widths can change continuously. Lighting varies only
@@ -207,12 +267,13 @@ final class GlassMaterial {
     private final java.util.LinkedHashMap<String,Bitmap> decorations=new java.util.LinkedHashMap<>(32,.75f,true);
     private long decorationBytes;
     private Bitmap decoration(float w,float h,float radius,int kind,boolean rim){
+        kind=decorationKind(kind);
         int width=Math.max(1,(int)Math.ceil(w)),height=Math.max(1,(int)Math.ceil(h));
         float r=radius>=Math.min(w,h)*.499f?Math.min(width,height)/2f:radius;
         String key=kind+":"+width+":"+height+":"+Float.floatToIntBits(r)+":"+rim;
         Bitmap cached=decorations.get(key);if(cached!=null)return cached;
         Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
-        p.reset();p.setAntiAlias(true);drawDecoration(new Canvas(bitmap),0,0,width,height,r,kind,rim);
+        p.reset();p.setAntiAlias(true);p.setDither(true);drawDecoration(new Canvas(bitmap),0,0,width,height,r,kind,rim);
         decorations.put(key,bitmap);decorationBytes+=bitmap.getAllocationByteCount();
         java.util.Iterator<java.util.Map.Entry<String,Bitmap>> entries=decorations.entrySet().iterator();
         while((decorationBytes>4*1024*1024||decorations.size()>32)&&entries.hasNext()){
@@ -222,16 +283,23 @@ final class GlassMaterial {
         return bitmap;
     }
     private void drawDecoration(Canvas c,float x,float y,float w,float h,float r,int k,boolean rim){
-        p.setColor(SMOKE[k]);drawMaterialShape(c,x,y,w,h,r,k==3);
-        p.setColor(GLAZE[k]);drawMaterialShape(c,x,y,w,h,r,k==3);p.setAlpha(255);
-        if(k==1||k==3){if(rim)drawRim(c,x,y,w,h,r,k);return;}
+        int coating=coatingKind(k);boolean popup=k==3;
+        p.setColor(SMOKE[coating]);drawMaterialShape(c,x,y,w,h,r,popup);
+        p.setColor(popup?POPUP_GLAZE:GLAZE[coating]);drawMaterialShape(c,x,y,w,h,r,popup);p.setAlpha(255);
+        if(k==1){if(rim)drawRim(c,x,y,w,h,r,k);return;}
+        if(coating==0||coating==2){
+            p.setShader(new LinearGradient(0,0,0,h,new int[]{0x12ffffff,0x04ffffff,0x08000000},new float[]{0,.46f,1},Shader.TileMode.CLAMP));
+            drawMaterialShape(c,x,y,w,h,r,popup);p.setShader(null);
+        }
         // A single feathered inner reflection and a fine lip; no dark tint or double contour.
-        float depth=DEPTH[k];int clipped=c.save();c.clipPath(outline.get(w,h,r));
+        float depth=DEPTH[coating];int clipped=c.save();
+        if(popup){popupClip.reset();popupClip.addRoundRect(x,y,x+w,y+h,r,r,Path.Direction.CW);c.clipPath(popupClip);}
+        else c.clipPath(outline.get(w,h,r));
         p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(depth*.45f);
         p.setMaskFilter(new BlurMaskFilter(depth,BlurMaskFilter.Blur.NORMAL));
-        p.setShader(edge(x,y,h,k==0?0x21ffffff:0x25ffffff,k==0?0x27ffffff:0x2cffffff));
+        p.setShader(edge(x,y,h,coating==0?0x21ffffff:0x25ffffff,coating==0?0x27ffffff:0x2cffffff));
         float inset=depth*.55f+1f;
-        shape.draw(c,x+inset,y+inset,w-2*inset,h-2*inset,Math.max(0,r-inset),p);
+        drawMaterialShape(c,x+inset,y+inset,w-2*inset,h-2*inset,Math.max(0,r-inset),popup);
         p.setMaskFilter(null);c.restoreToCount(clipped);
         p.setShader(null);p.setStyle(Paint.Style.FILL);
         if(rim)drawRim(c,x,y,w,h,r,k);
@@ -252,18 +320,26 @@ final class GlassMaterial {
         // The reflection belongs to the surface's local coordinates. A global y
         // here is clamped by translated squircle paths, brightening the whole rim.
         int saved=c.save();c.translate(x,y);
-        int k=Math.max(0,Math.min(4,kind));
+        int k=decorationKind(kind);
+        int coating=coatingKind(k);
         c.getMatrix(canvasTransform);
         float baseScale=Math.max(.001f,samplingFrame.mapRadius(1f));
         float currentScale=Math.max(.001f,canvasTransform.mapRadius(1f));
         float relScale=UiGeometry.clamp(currentScale/baseScale,.55f,1f);
         p.reset();p.setAntiAlias(true);p.setDither(true);p.setStyle(Paint.Style.STROKE);
+        if(coating==0||coating==2){
+            // Fine occlusion at the outside, with a separate inset reflection.
+            // Both follow the existing capsule/squircle and its live deformation.
+            int occlusion=k==3?32:64;
+            p.setStrokeWidth(.95f/relScale);p.setColor(Color.BLACK);p.setAlpha(Math.round(occlusion*a));
+            drawMaterialShape(c,.5f,.5f,w-1f,h-1f,Math.max(0,r-.5f),k==3);
+        }
         p.setStrokeWidth((k==1?.85f:.9f)/relScale);
         LinearGradient rimShader=rimShaders[k==1?0:(k==0||k==3)?1:2];
         edgeMatrix.setScale(1f,Math.max(1f,h));rimShader.setLocalMatrix(edgeMatrix);
         p.setShader(rimShader);
         p.setAlpha(Math.round(255f*a));
-        float inset=k==1?.5f:.7f;
+        float inset=k==1?.5f:(coating==0||coating==2)?1.4f:.7f;
         drawMaterialShape(c,inset,inset,w-2*inset,h-2*inset,Math.max(0,r-inset),k==3);
         p.setShader(null);p.setStyle(Paint.Style.FILL);c.restoreToCount(saved);
     }

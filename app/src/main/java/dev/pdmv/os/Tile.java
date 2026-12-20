@@ -14,13 +14,16 @@ final class Tile {
     final SpringValue installSweep=new SpringValue(0f,180f,27f);
     final SpringValue installReveal=new SpringValue(0f,230f,31f);
     String packageName, tvInputId;
+    android.content.Intent launchIntent;
     Drawable artwork;
     boolean banner, uninstallable;
+    int artworkKind;
     volatile Bitmap image;
     BitmapShader shader;
     volatile boolean preparationAttempted;
     void dispose(){
-        if(image!=null && !image.isRecycled())image.recycle();
+        // A recorded HWUI display list may still sample the previous texture.
+        // Release ownership and let the renderer/GC retire it after that frame.
         image=null;shader=null;preparationAttempted=false;
     }
     final SpringValue scale=new SpringValue(0f, MotionProfile.FOCUS_IN_K, MotionProfile.FOCUS_IN_D);

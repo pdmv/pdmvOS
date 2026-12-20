@@ -1,0 +1,24 @@
+# This is a Gradle generated file for dependency locking.
+# Manual edits can break the build and are not advised.
+# This file is expected to be part of source control.
+androidx.annotation:annotation-experimental:1.3.1=media
+androidx.annotation:annotation-jvm:1.6.0=media
+androidx.annotation:annotation:1.6.0=media
+androidx.concurrent:concurrent-futures:1.2.0=media
+androidx.exifinterface:exifinterface:1.3.6=media
+androidx.media3:media3-common:1.11.1=media
+androidx.media3:media3-container:1.11.1=media
+androidx.media3:media3-database:1.11.1=media
+androidx.media3:media3-datasource:1.11.1=media
+androidx.media3:media3-decoder:1.11.1=media
+androidx.media3:media3-exoplayer-hls:1.11.1=media
+androidx.media3:media3-exoplayer:1.11.1=media
+androidx.media3:media3-extractor:1.11.1=media
+com.android.tools:r8:8.10.24=dexer
+com.google.guava:failureaccess:1.0.2=media
+com.google.guava:guava:33.3.1-android=media
+com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava=media
+org.jetbrains.kotlin:kotlin-stdlib-common:1.8.0=media
+org.jetbrains.kotlin:kotlin-stdlib:1.8.0=media
+org.jetbrains:annotations:13.0=media
+empty=

@@ -8,6 +8,16 @@ Sao lưu riêng thư mục ký bằng phương thức bảo mật của người
 
 Máy phát hành của dự án cần khôi phục khóa đã có trước khi build. Với một fork sử dụng danh tính phân phối mới, thay pin công khai rồi khởi tạo khóa của fork bằng `tools/init-release-key.sh`. Công cụ tạo pin từ chứng chỉ vừa tạo và kiểm tra pin khi chạy lại.
 
+## Chuẩn bị ứng viên cục bộ
+
+```sh
+./tools/prepare-release.sh
+```
+
+Lệnh kiểm tra toàn bộ Lint, chạy validate, dựng APK và tạo gói trong `dist/candidates/vVERSION/`. Dùng `PDMVOS_GRADLE_OFFLINE=1` khi cache Gradle đã được chuẩn bị. Bộ nguồn ứng viên chứa mã hiện tại (kể cả thay đổi chưa commit), dependency Maven/Rust đã khóa và FFmpeg; `SOURCE-STATE.json` ghi commit nền cùng hash từng tệp. `CANDIDATE.json` xác định gói **chưa công bố**, `ARTIFACTS.json` đối chiếu các tệp đầu ra.
+
+Công cụ này không stage/commit, tạo tag, push hoặc công bố. Trước phát hành chính thức, chốt các giới hạn tương thích, duyệt hồ sơ QA rồi commit mã; quy trình phát hành chính thức bên dưới vẫn yêu cầu checkout sạch. Chỉ dùng phiên bản mới để tránh ghi đè APK đã phát hành.
+
 ## Dựng release cục bộ
 
 Cài JDK, Android SDK/NDK và các target Rust theo [hướng dẫn phát triển](development.md). Thiết lập `JAVA_HOME` và `ANDROID_HOME`, sau đó chạy các lệnh sau.

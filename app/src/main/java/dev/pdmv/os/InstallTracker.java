@@ -19,16 +19,21 @@ final class InstallTracker implements AutoCloseable {
     }
     interface Listener {void changed(Map<String,State> states);default void finished(String packageName,int sessionId,boolean success){}}
     private final PackageInstaller installer;private final Handler handler;private final Listener listener;
+    private final java.util.concurrent.Executor worker;
     private Map<String,State> last=Collections.emptyMap();
     private final LinkedHashMap<Integer,String> observed=new LinkedHashMap<Integer,String>(){protected boolean removeEldestEntry(Map.Entry<Integer,String> e){return size()>128;}};
     private final HashSet<Integer> finished=new HashSet<>();private boolean registered,closed,active,refreshScheduled;
     private long lastRefresh=-10000;
+    private boolean refreshing,refreshAgain;
+    private int sessionEpoch;
     private final Runnable pendingRefresh=()->{refreshScheduled=false;refresh();};
     private void scheduleRefresh(){
+        ++sessionEpoch;
         if(!active||closed||refreshScheduled)return;
         refreshScheduled=true;handler.postDelayed(pendingRefresh,100);
     }
     void setActive(boolean active){
+        if(this.active!=active)++sessionEpoch;
         this.active=active;
         if(!active){handler.removeCallbacks(pendingRefresh);refreshScheduled=false;}
     }
@@ -41,23 +46,42 @@ final class InstallTracker implements AutoCloseable {
         public void onActiveChanged(int id,boolean active){scheduleRefresh();}
         public void onProgressChanged(int id,float progress){scheduleRefresh();}
         public void onFinished(int id,boolean success){
+            if(closed)return;
             String name=observed.remove(id);if(name!=null)listener.finished(name,id,success);
             finished.add(id);scheduleRefresh();
         }
     };
-    InstallTracker(Context context,Handler handler,Listener listener){
-        installer=context.getPackageManager().getPackageInstaller();this.handler=handler;this.listener=listener;
+    InstallTracker(Context context,Handler handler,java.util.concurrent.Executor worker,Listener listener){
+        installer=context.getPackageManager().getPackageInstaller();this.handler=handler;this.worker=worker;this.listener=listener;
         try{installer.registerSessionCallback(callback,handler);registered=true;}
         catch(RuntimeException unavailable){Log.w("pdmvOS.Install","Session callbacks unavailable",unavailable);}
     }
     void refresh(){
         if(closed||!active)return;
         handler.removeCallbacks(pendingRefresh);refreshScheduled=false;
+        if(refreshing){refreshAgain=true;return;}
+        refreshing=true;refreshAgain=false;
+        int epoch=sessionEpoch;
         lastRefresh=android.os.SystemClock.uptimeMillis();
+        worker.execute(()->{
+            List<PackageInstaller.SessionInfo> found=null;
+            try{found=installer.getAllSessions();}
+            catch(RuntimeException unavailable){Log.w("pdmvOS.Install","Session details unavailable",unavailable);}
+            final List<PackageInstaller.SessionInfo> sessions=found;
+            handler.post(()->{
+                refreshing=false;
+                if(closed||!active)return;
+                if(sessions!=null&&epoch==sessionEpoch)applySessions(sessions);
+                else if(epoch!=sessionEpoch)refreshAgain=true;
+                if(refreshAgain){refreshAgain=false;scheduleRefresh();}
+            });
+        });
+    }
+    private void applySessions(List<PackageInstaller.SessionInfo> sessions){
         HashMap<String,State> states=new HashMap<>();
         try{
             HashSet<Integer> current=new HashSet<>();
-            for(PackageInstaller.SessionInfo info:installer.getAllSessions()){
+            for(PackageInstaller.SessionInfo info:sessions){
                 current.add(info.getSessionId());
                 if(finished.contains(info.getSessionId())||info.getAppPackageName()==null||!Float.isFinite(info.getProgress()))continue;
                 observed.put(info.getSessionId(),info.getAppPackageName());

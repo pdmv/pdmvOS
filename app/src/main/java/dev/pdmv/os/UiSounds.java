@@ -38,13 +38,14 @@ final class UiSounds implements AutoCloseable {
                 .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build();
             pool.setOnLoadCompleteListener((p,id,status)->{if(!closed&&status==0){loaded.add(id);ready=loaded.contains(sample)&&loaded.contains(menuSample)&&loaded.contains(pressSample)&&loaded.contains(openSample)&&loaded.contains(returnSample);scheduleReturn();}});
-            sample=load("focus_change_app_icon");menuSample=load("focus_change_keyboard");pressSample=load("keyboard_press_normal");
-            openSample=load("navigation_push");returnSample=load("navigation_pop");
+            sample=load(R.raw.focus_change_app_icon);menuSample=load(R.raw.focus_change_keyboard);pressSample=load(R.raw.keyboard_press_normal);
+            openSample=load(R.raw.navigation_push);returnSample=load(R.raw.navigation_pop);
             this.context.getContentResolver().registerContentObserver(Settings.System.getUriFor(Settings.System.SOUND_EFFECTS_ENABLED),false,observer);observing=true;
         }catch(RuntimeException unavailable){Log.w("pdmvOS.Sound","Navigation feedback unavailable",unavailable);}
     }
-    private int load(String name){return pool.load(context,context.getResources().getIdentifier(name,"raw",context.getPackageName()),1);}
+    private int load(int resource){return pool.load(context,resource,1);}
     void refreshPreference(){
+        if(closed)return;
         try{enabled=Settings.System.getInt(context.getContentResolver(),Settings.System.SOUND_EFFECTS_ENABLED,1)!=0;}
         catch(RuntimeException unavailable){enabled=false;}
         if(!enabled&&returnGate.pending())consumeReturn();

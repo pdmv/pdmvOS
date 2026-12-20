@@ -23,11 +23,26 @@ final class TileRepository {
         this.context=context;this.prefs=prefs;refresh();
     }
     private Tile shortcut(String id,String label){return new Tile(id,label);}
+    private record Known(long packageRevision,String label,boolean preparationAttempted,boolean hasArtwork){}
+    private Map<String,Known> knownEntries(){
+        HashMap<String,Known> known=new HashMap<>();
+        for(Tile tile:all)known.put(tile.id,new Known(tile.packageRevision,tile.label,tile.preparationAttempted,tile.artwork!=null));
+        return known;
+    }
     void refresh(){refresh(readPackageRevisions());}
     Runnable pendingRefresh(boolean force){
-        Map<String,Long> revisions=readPackageRevisions();
-        if(!force&&revisions.equals(packageRevisions))return null;
-        return ()->refresh(revisions);
+        return prepareRefresh(force).get();
+    }
+    /** Capture only immutable metadata on UI; package IPC and resource loading run on IO. */
+    java.util.function.Supplier<Runnable> prepareRefresh(boolean force){
+        Map<String,Long> previousRevisions=packageRevisions;
+        Map<String,Known> known=knownEntries();
+        return ()->{
+            Map<String,Long> revisions=readPackageRevisions();
+            if(!force&&revisions.equals(previousRevisions))return null;
+            List<Tile> entries=readEntries(revisions,known);
+            return ()->applyEntries(revisions,entries);
+        };
     }
     private Map<String,Long> readPackageRevisions(){
         Map<String,Long> revisions=new HashMap<>();
@@ -36,10 +51,11 @@ final class TileRepository {
         return revisions;
     }
     private void refresh(Map<String,Long> revisions){
+        applyEntries(revisions,readEntries(revisions,knownEntries()));
+    }
+    private List<Tile> readEntries(Map<String,Long> revisions,Map<String,Known> known){
         final PackageManager pm=context.getPackageManager();
-        HashMap<String,Tile> previous=new HashMap<>();
-        for(Tile tile:all)previous.putIfAbsent(tile.id,tile);
-        dock.clear();grid.clear();all.clear();
+        ArrayList<Tile> entries=new ArrayList<>();
         Intent leanback=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
         List<ResolveInfo> info;
         try{info=pm.queryIntentActivities(leanback,0);}catch(Throwable queryError){
@@ -55,36 +71,89 @@ final class TileRepository {
                 CharSequence label;
                 try{label=r.loadLabel(pm);}catch(Throwable labelError){label=name;}
                 String title=label==null?name:label.toString();
-                Tile tile=previous.get("app:"+name);if(tile==null)tile=new Tile("app:"+name,title);
+                Known old=known.get("app:"+name);Tile tile=new Tile("app:"+name,title);
                 Long knownRevision=revisions.get(name);
                 long revision=knownRevision!=null?knownRevision:pm.getPackageInfo(name,0).lastUpdateTime;
-                boolean reload=tile.packageRevision!=revision||(!tile.preparationAttempted&&tile.artwork==null)||!tile.label.equals(title);
+                boolean reload=old==null||old.packageRevision!=revision||(!old.preparationAttempted&&!old.hasArtwork)||!old.label.equals(title);
                 tile.label=title;tile.packageName=name;tile.retired=false;tile.installPlaceholder=false;
+                tile.launchIntent=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
+                    .setPackage(name).setComponent(new ComponentName(name,r.activityInfo.name)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 tile.packageRevision=revision;tile.presence.aim(1f);
-                if(reload){tile.artwork=null;tile.banner=false;tile.preparationAttempted=false;
+                tile.preparationAttempted=!reload;
                 tile.uninstallable=(r.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM)==0;
-                // Decode banners near the prepared 504px texture size, not 4x density. A broken resource in
-                // one third-party package must never prevent the launcher from starting.
-                if(r.activityInfo.banner!=0){
-                    try{
-                        Resources res=pm.getResourcesForApplication(name);
-                        tile.artwork=res.getDrawableForDensity(r.activityInfo.banner,320,null);
-                    }catch(Throwable ignored){}
+                if(reload){tile.artwork=null;tile.banner=false;tile.preparationAttempted=false;
+                    loadArtwork(tile,r);
                 }
-                if(tile.artwork==null)try{tile.artwork=r.activityInfo.loadBanner(pm);}catch(Throwable ignored){}
-                if(tile.artwork==null)try{tile.artwork=pm.getApplicationBanner(name);}catch(Throwable ignored){}
-                if(tile.artwork!=null)tile.banner=true;
-                if(tile.artwork==null)try{tile.artwork=r.loadIcon(pm);}catch(Throwable ignored){}
-                if(tile.artwork==null)try{tile.artwork=pm.getApplicationIcon(name);}catch(Throwable ignored){}
-                try(InputStream input=context.getAssets().open("artwork/"+name+".png")){
-                    Bitmap image=BitmapFactory.decodeStream(input);
-                    if(image!=null){tile.artwork=new BitmapDrawable(context.getResources(),image);tile.banner=true;}
-                }catch(Throwable ignored){}
-                }
-                all.add(tile);previous.remove(tile.id);
+                entries.add(tile);
             }catch(Throwable packageError){
                 Log.w(TAG,"Skipping broken launcher entry",packageError);
             }
+        }
+        return entries;
+    }
+    private void loadArtwork(Tile tile,ResolveInfo r){
+        PackageManager pm=context.getPackageManager();String name=tile.packageName;
+        // Keep vendor drawables as the fallback; raster assets are upgraded below without
+        // density upscaling. A broken package must never prevent Home from starting.
+        if(r.activityInfo.banner!=0){
+            try{
+                Resources res=pm.getResourcesForApplication(name);
+                tile.artwork=res.getDrawableForDensity(r.activityInfo.banner,320,null);
+            }catch(Throwable ignored){}
+        }
+        if(tile.artwork==null)try{tile.artwork=r.activityInfo.loadBanner(pm);}catch(Throwable ignored){}
+        if(tile.artwork==null)try{tile.artwork=pm.getApplicationBanner(name);}catch(Throwable ignored){}
+        if(tile.artwork!=null)tile.banner=true;
+        if(tile.artwork==null)try{tile.artwork=r.loadIcon(pm);}catch(Throwable ignored){}
+        if(tile.artwork==null)try{tile.artwork=pm.getApplicationIcon(name);}catch(Throwable ignored){}
+        int resource=tile.banner?(r.activityInfo.banner!=0?r.activityInfo.banner:r.activityInfo.applicationInfo.banner)
+            :(r.activityInfo.icon!=0?r.activityInfo.icon:r.activityInfo.applicationInfo.icon);
+        if(resource!=0&&tile.artwork instanceof BitmapDrawable)try{
+            Context pkg=context.createPackageContext(name,0);
+            android.content.res.Configuration config=new android.content.res.Configuration(pkg.getResources().getConfiguration());config.densityDpi=640;
+            Resources resources=pkg.createConfigurationContext(config).getResources();
+            BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;options.inScaled=false;
+            BitmapFactory.decodeResource(resources,resource,options);
+            Bitmap current=((BitmapDrawable)tile.artwork).getBitmap();
+            if(options.outWidth>0&&options.outHeight>0){
+                int sample=1;while(options.outWidth/sample>1536||options.outHeight/sample>1536)sample*=2;
+                if((long)(options.outWidth/sample)*(options.outHeight/sample)>(long)current.getWidth()*current.getHeight()){
+                    options.inJustDecodeBounds=false;options.inSampleSize=sample;
+                    Bitmap original=BitmapFactory.decodeResource(resources,resource,options);
+                    if(original!=null)tile.artwork=new BitmapDrawable(context.getResources(),original);
+                }
+            }
+        }catch(Throwable ignored){}
+        try(InputStream input=context.getAssets().open("artwork/"+name+".png")){
+            Bitmap image=BitmapFactory.decodeStream(input);
+            if(image!=null){tile.artwork=new BitmapDrawable(context.getResources(),image);tile.banner=true;}
+        }catch(Throwable ignored){}
+    }
+    Tile previewArtwork(String name,String label,ComponentName component,int kind)throws PackageManager.NameNotFoundException{
+        Tile tile=new Tile("preview:"+name,label);tile.packageName=name;
+        if(kind==2)return tile;
+        PackageManager pm=context.getPackageManager();
+        if(kind==1){tile.artwork=pm.getApplicationIcon(name);return tile;}
+        ResolveInfo info=new ResolveInfo();info.activityInfo=pm.getActivityInfo(component,0);
+        loadArtwork(tile,info);return tile;
+    }
+    private void applyEntries(Map<String,Long> revisions,List<Tile> entries){
+        HashMap<String,Tile> previous=new HashMap<>();
+        for(Tile tile:all)previous.putIfAbsent(tile.id,tile);
+        dock.clear();grid.clear();all.clear();
+        for(Tile entry:entries){
+            Tile tile=previous.remove(entry.id);
+            if(tile==null)tile=entry;
+            else{
+                // A tile may have finished preparation while its scan was in flight.
+                boolean reload=tile.packageRevision!=entry.packageRevision||!tile.label.equals(entry.label);
+                if(reload){tile.image=null;tile.shader=null;tile.preparationAttempted=false;}
+                if(reload||!tile.preparationAttempted&&entry.artwork!=null){tile.artwork=entry.artwork;tile.banner=entry.banner;}
+                tile.label=entry.label;tile.packageName=entry.packageName;tile.packageRevision=entry.packageRevision;
+                tile.launchIntent=entry.launchIntent;
+                tile.uninstallable=entry.uninstallable;tile.retired=false;tile.installPlaceholder=false;tile.presence.aim(1f);
+            }
+            all.add(tile);
         }
         boolean removed=false;
         for(Tile tile:previous.values())if(!tile.isEmpty()){

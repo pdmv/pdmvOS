@@ -140,6 +140,8 @@ impl HlsSession for Session {
     fn stop(&mut self) {
         let mut streams = self.streams.lock().unwrap();
         if streams.hls.id == self.id && streams.hls.url.take().is_some() {
+            streams.audio.clear();
+            streams.audio_revision=streams.audio_revision.wrapping_add(1);
             #[cfg(target_os = "android")]
             streams.wake_audio();
         }

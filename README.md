@@ -19,7 +19,7 @@ Launcher dùng remote cho Android TV và Google TV, với Dock sáu ô tùy ch�
 
 - **Ứng dụng:** Nhấn **Apps** để mở danh sách. Trên TV chuyển phím này cho launcher hệ thống, bật **pdmvOS · Nút Apps** trong **Cài đặt TV → Hỗ trợ tiếp cận**. Nhấn giữ **OK** trên ứng dụng để ghim, bỏ ghim hoặc sắp xếp.
 - **Đầu vào:** Nhấn **OK** để mở hoặc đóng danh sách, nhấn **Xuống** để vào danh sách. Chọn một đầu vào để mở hộp thoại xác nhận.
-- **Wi-Fi:** Khi Wi-Fi đang bật, nhấn nút Wi-Fi để mở hộp thoại xác nhận. Nhấn giữ để mở cài đặt Wi-Fi của TV.
+- **Wi-Fi:** Nhấn để mở menu Wi-Fi, xem mạng lân cận và trạng thái kết nối. Nhấn giữ để mở cài đặt Wi-Fi của TV. Quyền truy cập và thao tác kết nối phụ thuộc phiên bản Android/firmware.
 - **Cài đặt:** Nhấn để mở cài đặt hệ thống. Nhấn giữ để kiểm tra và tải bản pdmvOS mới. Launcher xác minh APK trước khi chuyển sang màn hình xác nhận cài đặt của Android. Lần đầu, TV có thể yêu cầu cho phép pdmvOS cài ứng dụng từ nguồn này.
 
 ## Cài đặt
@@ -43,7 +43,11 @@ Tải APK hoặc bộ cài ZIP tại [Releases](https://github.com/pdmv/pdmvOS/r
 
 ## Tương thích
 
-Hỗ trợ **Android 8 trở lên (API 26)** và remote D-pad. Đã thử thực tế trên Sony BRAVIA và Xiaomi Mi Box chạy Android 9. Một số tính năng phụ thuộc firmware; xem [phạm vi kiểm thử và giới hạn](docs/testing.md).
+Hỗ trợ **Android 8 trở lên (API 26)** và remote D-pad. Đợt 4.2.0 được thử trực tiếp trên Sony BRAVIA Android 9; dữ liệu Xiaomi Mi Box Android 9 là từ đợt 3.1.2. Một số tính năng phụ thuộc firmware; xem [phạm vi kiểm thử và giới hạn](docs/testing.md).
+
+## AirPlay
+
+Có phản chiếu màn hình và đường video URL/HLS tương thích; độ phân giải phụ thuộc panel, codec, mạng và thiết bị gửi. Các bài thử mới nhất xác nhận Mac/YouTube qua phản chiếu trên Sony BRAVIA. **Chưa hỗ trợ đầy đủ mọi đường AirPlay:** Safari phát video trực tiếp trên Mac đang lỗi tạo phiên; các chuẩn/nội dung khác cần được nghiệm thu riêng. Xem [bảng tương thích](docs/airplay-adaptive-2026-12-20.md) và [phạm vi kiểm thử](docs/testing.md).
 
 ## Phát triển
 

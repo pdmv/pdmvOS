@@ -73,6 +73,22 @@ public final class CheckMotion {
         require(Math.abs(clock0[1])<.001f&&Math.abs(clock0[2]-1f)<.001f&&Math.abs(clock0[3]-1f)<.001f&&Math.abs(clock0[6])<.001f,"clock start state mismatch");
         require(clockMid[1]<0f&&clockMid[4]>0f&&clockMid[3]<1f&&clockMid[6]>0f,"clock mid roll mismatch");
         require(Math.abs(clock1[3])<.001f&&Math.abs(clock1[4])<.001f&&Math.abs(clock1[5]-1f)<.001f&&Math.abs(clock1[6]-1f)<.001f,"clock end state mismatch");
+        // The memoized path must stay bit-for-bit identical across every key,
+        // including selected/retired/morph flags and reversals back to a cached pose.
+        MotionProfile.TileTransform cached=new MotionProfile.TileTransform();
+        float[] direct=new float[8],p=new float[18];
+        java.util.Random random=new java.util.Random(418);
+        for(int sample=0;sample<300;sample++){
+            if(sample%3!=0)for(int i=0;i<p.length;i++)p[i]=random.nextFloat();
+            int bits=sample%128;
+            for(int repeat=0;repeat<2;repeat++){
+                cached.resolve(p[0],p[1],p[2],p[3],p[4],(bits&1)!=0,(bits&2)!=0,(bits&4)!=0,(bits&8)!=0,(bits&16)!=0,(bits&32)!=0,
+                    p[5],p[6],p[7],p[8],p[9],p[10],p[11],p[12],p[13],p[14],p[15],p[16],p[17],(bits&64)!=0);
+                MotionProfile.resolveTileTransform(p[0],p[1],p[2],p[3],p[4],(bits&1)!=0,(bits&2)!=0,(bits&4)!=0,(bits&8)!=0,(bits&16)!=0,(bits&32)!=0,
+                    p[5],p[6],p[7],p[8],p[9],p[10],p[11],p[12],p[13],p[14],p[15],p[16],p[17],(bits&64)!=0,direct);
+                require(java.util.Arrays.equals(cached.values,direct),"cached transform changed native output");
+            }
+        }
         System.out.println("PASS: contextual in/out springs are stable, reversible and 30/60Hz tolerant");
     }
 }

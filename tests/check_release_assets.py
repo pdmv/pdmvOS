@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import struct
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,22 @@ import release_assets
 
 
 class ReleaseAssets(unittest.TestCase):
+    def test_elf_alignment_accepts_16k_and_rejects_4k_or_bad_load_offsets(self):
+        def elf(alignment,offset=0):
+            data=bytearray(120);data[:6]=b'\x7fELF\x02\x01'
+            struct.pack_into('<Q',data,32,64);struct.pack_into('<HH',data,54,56,1)
+            struct.pack_into('<IIQQQQQQ',data,64,1,5,offset,0,0,0,0,alignment)
+            return bytes(data)
+        self.assertEqual(release_assets.elf_load_alignment(elf(16384)),16384)
+        for bad in [b'not ELF',elf(4096),elf(16384,4096),elf(16384)[:80]]:
+            with self.assertRaises(ValueError):release_assets.elf_load_alignment(bad)
+
+    def test_sdk_badging_handles_both_build_tool_formats(self):
+        for label in ('sdkVersion', 'minSdkVersion'):
+            self.assertEqual(release_assets.apk_sdk_levels(label+":'26'\ntargetSdkVersion:'35'\n"), {'minSdk':26,'targetSdk':35})
+        for invalid in ("targetSdkVersion:'35'\n", "minSdkVersion:'36'\ntargetSdkVersion:'35'\n"):
+            with self.assertRaises(ValueError):release_assets.apk_sdk_levels(invalid)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

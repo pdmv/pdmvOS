@@ -24,7 +24,7 @@ Biểu tượng ứng dụng được lấy từ các gói đã cài trên thi�
 
 ## Gradle Wrapper
 
-Gradle Wrapper 8.9 được cung cấp bởi dự án Gradle, theo Apache License 2.0. Mã wrapper và bản giấy phép nằm trong `gradle/wrapper/`.
+Mã Gradle Wrapper được tạo từ Gradle 8.9, phân phối Gradle 8.11.1 được ghim checksum. Wrapper được cung cấp bởi dự án Gradle, theo Apache License 2.0. Mã wrapper và bản giấy phép nằm trong `gradle/wrapper/`.
 
 Nguồn [Gradle 8.9](https://github.com/gradle/gradle/tree/v8.9.0).
 
@@ -35,3 +35,10 @@ Phần giao thức AirPlay liên kết tĩnh với bản `shairplay` 0.13.0 đã
 [Mã nguồn và giấy phép](https://docs.rs/crate/shairplay/0.13.0/source/LICENSE) · [Ghi chú nguồn gốc FairPlay](https://github.com/metaneutrons/shairplay-rust/blob/main/docs/fairplay-provenance.md)
 
 Âm thanh AAC‑ELD dùng bộ giải mã AAC từ FFmpeg 7.1.5, dựng với các thành phần LGPL. Gói mã nguồn phát hành kèm mã nguồn FFmpeg đúng phiên bản và cấu hình dựng. [Mã nguồn FFmpeg](https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz)
+
+
+## AndroidX Media3 và phụ thuộc Java
+
+Nhánh phát HTTP/HLS dùng AndroidX Media3 1.11.1 (Android Open Source Project), Guava/failureaccess (Google), AndroidX Concurrent Futures/ExifInterface/Annotations, Kotlin và JetBrains annotations. Phân phối theo Apache License 2.0; toàn văn và các thông báo có trong `app/src/main/assets/licenses/APACHE-2.0.txt` và `THIRD-PARTY-MEDIA.txt`. Danh sách phiên bản/checksum chính xác nằm trong `gradle/media3-artifacts.lock.json`. R8 8.10.24 chỉ là công cụ build, không được đóng gói vào ứng dụng.
+
+Nguồn [AndroidX Media3](https://github.com/androidx/media), [Guava](https://github.com/google/guava), [Kotlin](https://github.com/JetBrains/kotlin) và [JetBrains annotations](https://github.com/JetBrains/java-annotations).

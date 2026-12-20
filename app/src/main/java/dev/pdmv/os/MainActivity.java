@@ -44,6 +44,9 @@ public final class MainActivity extends Activity {
     private LauncherUpdate updater;
     private java.util.Map<String,InstallTracker.State> installStates=java.util.Collections.emptyMap();
     private boolean resumed,packageDirty,packageEventsRegistered;
+    private final java.util.concurrent.ExecutorService maintenanceWorker=new java.util.concurrent.ThreadPoolExecutor(
+        0,1,15,java.util.concurrent.TimeUnit.SECONDS,new java.util.concurrent.LinkedBlockingQueue<>(),
+        task->new Thread(()->{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);task.run();},"pdmvOS-maintenance"));
     private final Runnable packageRefresh=()->{
         if(resumed&&view!=null){packageDirty=false;view.refreshPackages(true);view.applyInstallStates();}
     };
@@ -60,7 +63,7 @@ public final class MainActivity extends Activity {
         filter.addAction(Intent.ACTION_PACKAGE_ADDED);filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
         filter.addAction(Intent.ACTION_PACKAGE_REPLACED);filter.addAction(Intent.ACTION_PACKAGE_CHANGED);filter.addDataScheme("package");
         registerReceiver(packageEvents,filter);packageEventsRegistered=true;
-        installTracker=new InstallTracker(this,new Handler(Looper.getMainLooper()),new InstallTracker.Listener(){
+        installTracker=new InstallTracker(this,new Handler(Looper.getMainLooper()),maintenanceWorker,new InstallTracker.Listener(){
             public void changed(java.util.Map<String,InstallTracker.State> states){
                 installStates=states;if(resumed&&view!=null)view.applyInstallStates();
             }
@@ -74,21 +77,62 @@ public final class MainActivity extends Activity {
     
     private TvControls controls;
     private final HashMap<String,Drawable> solar=new HashMap<>();
+    private final HashMap<String,Bitmap> solarBitmaps=new HashMap<>();
+    private final HashMap<String,android.util.SparseArray<Bitmap>> solarSizes=new HashMap<>();
+    private long solarInitialReadyMs,solarReadyMs;
+    private void publishSolar(HashMap<String,Drawable> loaded,HashMap<String,Bitmap> rasterized,
+                              HashMap<String,android.util.SparseArray<Bitmap>> sizes,boolean complete,long started){
+        runOnUiThread(()->{
+            if(isDestroyed())return;
+            solar.putAll(loaded);solarBitmaps.putAll(rasterized);solarSizes.putAll(sizes);
+            long elapsed=android.os.SystemClock.uptimeMillis()-started;
+            if(complete)solarReadyMs=elapsed;else solarInitialReadyMs=elapsed;
+            if(catalog!=null)for(Tile t:catalog.all)if(t.packageName==null)t.dispose();
+            if(view!=null){
+                view.headerStamp="";if(view.headerNode!=null)view.headerNode.invalidate();
+                for(LauncherView.TileNode node:view.tileNodes.values())node.invalidate();
+                view.scheduleArtworkWarmup();view.invalidateScene();
+            }
+        });
+    }
     private void loadSolarAsync(){
         new Thread(()->{
-            final HashMap<String,Drawable> loaded=new HashMap<>();
-            for(String name:new String[]{"settings", "check", "info", "move", "apps", "input", "plus"}){
-                try{
-                    int resource=getResources().getIdentifier("solar_"+name,"drawable",getPackageName());
-                    Drawable icon=getResources().getDrawable(resource,getTheme()).mutate();
-                    if(icon!=null)loaded.put(name,icon);
-                }catch(Throwable error){Log.w(TAG,"Solar asset skipped: "+name,error);}
-            }
-            runOnUiThread(()->{
-                solar.putAll(loaded);
-                if(catalog!=null)for(Tile t:catalog.all)if(t.packageName==null)t.dispose();
-                if(view!=null){for(LauncherView.TileNode node:view.tileNodes.values())node.invalidate();view.scheduleArtworkWarmup();view.invalidateScene();}
-            });
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            long started=android.os.SystemClock.uptimeMillis();
+            HashMap<String,Drawable> loaded=new HashMap<>(),renderers=new HashMap<>();
+            HashMap<String,Bitmap> rasterized=new HashMap<>();
+            HashMap<String,android.util.SparseArray<Bitmap>> initial=new HashMap<>();
+            String[] names={"settings","input","info","check","plus","move","apps"};
+            // Publish visible sizes first. Cold Home must not wait for every
+            // animation/density variant before its header icons can appear.
+            for(String name:names)try{
+                int resource=switch(name){
+                    case "settings"->R.drawable.solar_settings;case "input"->R.drawable.solar_input;
+                    case "info"->R.drawable.solar_info;case "check"->R.drawable.solar_check;
+                    case "plus"->R.drawable.solar_plus;case "move"->R.drawable.solar_move;
+                    case "apps"->R.drawable.solar_apps;default->throw new IllegalArgumentException(name);
+                };
+                Drawable icon=getResources().getDrawable(resource,getTheme()).mutate();
+                Drawable renderer=icon.getConstantState().newDrawable(getResources()).mutate();
+                int edge=("settings".equals(name)||"input".equals(name))?29:"check".equals(name)?34:"plus".equals(name)?48:28;
+                android.util.SparseArray<Bitmap> levels=new android.util.SparseArray<>();
+                levels.put(edge,IconRasterizer.mask(renderer,edge*2));
+                loaded.put(name,icon);renderers.put(name,renderer);initial.put(name,levels);
+            }catch(Throwable error){Log.w(TAG,"Solar asset skipped: "+name,error);}
+            publishSolar(loaded,rasterized,initial,false,started);
+            HashMap<String,android.util.SparseArray<Bitmap>> sizes=new HashMap<>();
+            HashMap<String,Bitmap> fullRasterized=new HashMap<>();
+            for(String name:names)try{
+                Drawable renderer=renderers.get(name);if(renderer==null)continue;
+                // Do not mutate a SparseArray already published to the UI thread.
+                android.util.SparseArray<Bitmap> levels=initial.get(name).clone();
+                for(int edge:new int[]{96,64,48,34,32,29,28,24})if(levels.get(edge)==null)levels.put(edge,IconRasterizer.mask(renderer,edge*2));
+                if("input".equals(name)||"settings".equals(name))for(int edge:new int[]{27,30,31,33})levels.put(edge,IconRasterizer.mask(renderer,edge*2));
+                if("check".equals(name))for(int edge=4;edge<=36;edge+=2)if(levels.get(edge)==null)levels.put(edge,IconRasterizer.mask(renderer,edge*2));
+                fullRasterized.put(name,IconRasterizer.rasterize(renderer,128));
+                sizes.put(name,levels);
+            }catch(Throwable error){Log.w(TAG,"Solar sizes skipped: "+name,error);}
+            publishSolar(loaded,fullRasterized,sizes,true,started);
         },"pdmvOS-solar").start();
     }
 
@@ -248,7 +292,7 @@ public final class MainActivity extends Activity {
         @Override public void run(){
             if(!resumed||view==null)return;
             if(view.motionWasActive||view.returningTile!=null||view.launchingTile!=null){view.handler.postDelayed(this,120);return;}
-            view.refreshControlStates();
+            view.requestControlRefresh();
             if(catalog!=null){view.refreshPackages(packageDirty);packageDirty=false;}
             if(installTracker!=null){installTracker.refresh();view.applyInstallStates();}
             if(wallpapers!=null)wallpapers.restoreOptionalTransitions();
@@ -305,7 +349,8 @@ public final class MainActivity extends Activity {
         if(view!=null){
             view.menuTextures.evictAll();view.textTextures.evictAll();view.squircleCache.clear();
             view.normalizedTexts.evictAll();view.fittedTexts.evictAll();view.clockMetrics.evictAll();
-            view.tileSourcePixels=null;view.tileMaskedPixels=null;
+            maintenanceWorker.execute(view.artworkMasker::clear);
+            ++view.previewEpoch;view.handler.removeCallbacks(view.focusedPreparation);
             if(view.dialogAction==null&&!view.dialogReveal.busy()){
                 view.dialogBackdrop=null;view.dialogBackdropArea=null;view.dialogBackdropKey=Long.MIN_VALUE;
             }
@@ -338,7 +383,19 @@ public final class MainActivity extends Activity {
             prefix,view.pacingSamples,intervals[(count-1)/2]/1e6,
             intervals[(int)Math.ceil(count*.95)-1]/1e6,view.pacingMisses,view.sceneDrawCount);
     }
-    @Override protected void onDestroy(){resumed=false;AirPlayReceiver.getInstance().stop();AirPlayReceiver.getInstance().setListener(null);if(uiSounds!=null)uiSounds.close();if(packageEventsRegistered){unregisterReceiver(packageEvents);packageEventsRegistered=false;}if(installTracker!=null)installTracker.close();if(updater!=null)updater.close();if(view!=null)view.detach();if(wallpapers!=null)wallpapers.close();super.onDestroy();}
+    @Override protected void onDestroy(){
+        resumed=false;
+        AirPlayReceiver.getInstance().setListener(null);
+        if(view!=null)view.detach();
+        AirPlayReceiver.getInstance().stop();
+        if(uiSounds!=null)uiSounds.close();
+        if(packageEventsRegistered){unregisterReceiver(packageEvents);packageEventsRegistered=false;}
+        if(installTracker!=null)installTracker.close();
+        if(updater!=null)updater.close();
+        maintenanceWorker.shutdownNow();
+        if(wallpapers!=null)wallpapers.close();
+        super.onDestroy();
+    }
     private void open(Tile tile){
         if(tile==null)return;
         if(tile.installPlaceholder){toast("Ứng dụng đang được cài đặt");return;}
@@ -348,10 +405,21 @@ public final class MainActivity extends Activity {
     }
     private void openImmediately(Tile tile){
         try{
-            Intent launch=getPackageManager().getLeanbackLaunchIntentForPackage(tile.packageName);
+            Intent launch=tile.launchIntent==null?getPackageManager().getLeanbackLaunchIntentForPackage(tile.packageName):new Intent(tile.launchIntent);
             if(launch==null)launch=getPackageManager().getLaunchIntentForPackage(tile.packageName);
             if(launch==null)throw new ActivityNotFoundException(tile.label);
-            startActivity(launch);
+            try{startActivity(launch);}
+            catch(ActivityNotFoundException staleComponent){
+                if(tile.launchIntent==null)throw staleComponent;
+                Intent current=getPackageManager().getLeanbackLaunchIntentForPackage(tile.packageName);
+                if(current==null)current=getPackageManager().getLaunchIntentForPackage(tile.packageName);
+                if(current==null)throw staleComponent;
+                tile.launchIntent=new Intent(current);startActivity(current);
+            }
+            // Our source tile has already expanded to the handoff endpoint.
+            // Apply the transition override immediately after startActivity;
+            // doing this only on a later resume misses Android's launch transition.
+            if(view!=null&&view.externalLaunchInProgress)overridePendingTransition(0,0);
             saveReturnFeedback(tile);
             if(uiSounds!=null){uiSounds.setHomeActive(false);uiSounds.openApp();}
         }catch(Exception e){
@@ -466,11 +534,10 @@ public final class MainActivity extends Activity {
         private boolean airPlayFrameReady,airPlayReturningFromApp;
         private long airPlayEntranceDeadline;
         private final Runnable airPlayEntranceFallback=()->invalidate();
-        private final SpringValue airPlayEntrance=new SpringValue(0f,MotionProfile.HEADER_IN_K,MotionProfile.HEADER_IN_D);
         private int airPlaySession;
         private int airPlayWidth=1920,airPlayHeight=1080;
         private android.net.wifi.WifiManager.WifiLock airPlayWifiLock;
-        private static final float TOAST_TOP=946f,AIRPLAY_TOAST_SPACE=174f;
+        private static final float TOAST_TOP=946f;
         private final SpringValue launchReveal=new SpringValue(0f,MotionProfile.LAUNCH_K,MotionProfile.LAUNCH_D);
         // A shared progress spring drives backdrop dimming, position and scale together
         // when a third-party application hands control back to pdmvOS.
@@ -554,21 +621,27 @@ public final class MainActivity extends Activity {
             wifiEventsRegistered=true;
             clockTick.run();
             handler.postDelayed(statusTick,1000);
+            handler.postDelayed(focusedPreparation,700);
             if(artworkWarmScheduled)postOnAnimation(artworkStep);
+            if(menuWarmCursor<COMMON_MENU_LABELS.length+catalog.dock.size())postOnAnimation(menuWarmup);
         }
         void pausePolling(){
             if(wifiEventsRegistered){unregisterReceiver(wifiEventsReceiver);wifiEventsRegistered=false;}
             handler.removeCallbacks(clockTick);
             handler.removeCallbacks(statusTick);
             handler.removeCallbacks(wifiSpinnerTick);
+            handler.removeCallbacks(focusedPreparation);
+            removeCallbacks(menuWarmup);handler.removeCallbacks(menuWarmup);
             removeCallbacks(artworkStep);
             handler.removeCallbacks(artworkStep);
         }
         void detach(){
+            closeAirPlayDisplay();
             toastWorkerClosed=true;invalidateToastBackdrop();if(toastWorker!=null)toastWorker.shutdownNow();
             handler.removeCallbacksAndMessages(null);
             artworkWarmScheduled=false;
             removeCallbacks(artworkStep);
+            removeCallbacks(menuWarmup);
             invalidatePreviewCache();
         }
         private int fg(){return 0xfff5f5f7;}
@@ -595,11 +668,34 @@ public final class MainActivity extends Activity {
             c.drawRoundRect(x,y,x+w,y+h,radius,radius,artworkMaskPaint);
         }
         private void drawSolar(Canvas c,String name,float cx,float cy,float size,int tint){
+            Bitmap image=solarBitmaps.get(name);
+            android.util.SparseArray<Bitmap> levels=solarSizes.get(name);
+            if(levels!=null){
+                // Include local Canvas transforms (focus, popup reveal and 2x tile preparation).
+                c.getMatrix(solarTransform);solarTransform.getValues(solarTransformValues);
+                float sx=(float)Math.hypot(solarTransformValues[0],solarTransformValues[3]);
+                float sy=(float)Math.hypot(solarTransformValues[1],solarTransformValues[4]);
+                int wanted=Math.max(1,(int)Math.ceil(size*Math.max(sx,sy)));
+                int index=levels.indexOfKey(wanted);if(index<0)index=Math.min(levels.size()-1,~index);
+                image=levels.valueAt(index);
+            }
+            if(image!=null){
+                int rgb=0xff000000|(tint&0xffffff),alpha=Color.alpha(tint);
+                android.graphics.ColorFilter filter=null;
+                if(rgb!=Color.WHITE){filter=solarTints.get(rgb);if(filter==null){filter=new PorterDuffColorFilter(rgb,PorterDuff.Mode.SRC_IN);if(solarTints.size()>=32)solarTints.clear();solarTints.put(rgb,filter);}}
+                solarPaint.setColor(Color.WHITE);solarPaint.setColorFilter(filter);solarPaint.setAlpha(Math.round(alpha*alpha/255f));
+                solarBounds.set(cx-size/2f,cy-size/2f,cx+size/2f,cy+size/2f);c.drawBitmap(image,null,solarBounds,solarPaint);return;
+            }
             Drawable icon=solar.get(name);if(icon==null)return;
             int save=c.save();c.translate(cx-size/2,cy-size/2);
             icon.setBounds(0,0,Math.round(size),Math.round(size));icon.setTint(tint);icon.setAlpha(Color.alpha(tint));icon.draw(c);
             c.restoreToCount(save);
         }
+        private final Paint solarPaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+        private final RectF solarBounds=new RectF();
+        private final Matrix solarTransform=new Matrix();
+        private final float[] solarTransformValues=new float[9];
+        private final HashMap<Integer,android.graphics.ColorFilter> solarTints=new HashMap<>();
         private float ease(float t){t=UiGeometry.clamp(t,0,1);return t*t*(3-2*t);}
         /** Cached continuous-corner superellipse. Exponent 3.8 and generous radii
          * preserve the rounded tvOS character on landscape app tiles. The special
@@ -669,12 +765,9 @@ public final class MainActivity extends Activity {
             target.setHinting(Paint.HINTING_OFF);target.setLinearText(true);
             target.setTextLocale(textLocale);
             target.setTypeface(bold?semibold:regular);target.setFakeBoldText(false);target.setTextSize(size);target.setTextScaleX(1f);
-            if(android.os.Build.VERSION.SDK_INT>=21){
-                // Android 9 vendor text stacks vary. Keep only the stable public tracking
-                // control and never use optional font-feature strings during startup/draw.
-                try{target.setLetterSpacing(trackingFor(size));}
-                catch(RuntimeException typographyError){Log.w(TAG,"letterSpacing unsupported",typographyError);}
-            }
+            // Supported on every API in minSdk; preserve graceful vendor fallback.
+            try{target.setLetterSpacing(trackingFor(size));}
+            catch(RuntimeException typographyError){Log.w(TAG,"letterSpacing unsupported",typographyError);}
         }
         private float textOpacity=1f;
         private void text(Canvas c,String value,float x,float y,float size,int color,boolean bold,Paint.Align align){
@@ -765,6 +858,7 @@ public final class MainActivity extends Activity {
             }
             tileFocus.select(nextTile==null?null:nextTile.scale);
             labelFocus.select(nextLabel==null?null:nextLabel.labelAlpha);
+            scheduleFocusedPreparation(nextTile);
             boolean active=focusDepth.update(dt);
             startupWait+=dt;
             if(!startupStarted){
@@ -778,7 +872,7 @@ public final class MainActivity extends Activity {
             active=drawerFlow.update(drawer.target,dt)|active;
             active=edgeElastic.update(dt)|active;
             if(edgeX.busy()||edgeY.busy()||edgeWasMoving){
-                if(edgeRegion==1||lastEdgeRegion==1)invalidateScene();
+                if(edgeRegion==1||lastEdgeRegion==1)invalidateDecorations();
                 if((edgeRegion==2||lastEdgeRegion==2) && headerNode!=null)headerNode.invalidate();
             }
             edgeWasMoving=edgeX.busy()||edgeY.busy();
@@ -874,7 +968,7 @@ public final class MainActivity extends Activity {
                 active=inputMenuOutgoing.rowPress.update(dt)|active;
             }
             dialogChoice.aim(dialogConfirm?1f:0f);
-            active=airPlayEntrance.update(dt)|toastWidth.update(dt)|toastChange.update(dt)|toastReveal.update(dt)|dialogReveal.update(dt)|dialogChoice.update(dt)|active;
+            active=toastWidth.update(dt)|toastChange.update(dt)|toastReveal.update(dt)|dialogReveal.update(dt)|dialogChoice.update(dt)|active;
             active=advanceDialogProgress(dt)|active;
             active=moveMode||active;
             motionWasActive=active;
@@ -889,6 +983,7 @@ public final class MainActivity extends Activity {
         private final Rect popupViewport=new Rect();
         private final Rect localTileClip=new Rect();
         private final class TileNode extends View {
+            final MotionProfile.TileTransform pose=new MotionProfile.TileTransform();
             final Tile tile;int seenGeneration;boolean dock;int materialSlot=-2;int tint=-1;float label=-1f,progress=-1f,reveal=-1f;int session=-1;Bitmap rendered;
             private int clipTop=-1,clipBottom=-1;
             TileNode(Tile tile){super(MainActivity.this);this.tile=tile;setPivotX(138f);setPivotY(83f);setLayerType(View.LAYER_TYPE_NONE,null);}
@@ -920,7 +1015,6 @@ public final class MainActivity extends Activity {
             }
         }
         private int tileGeneration;
-        private final float[] tileTransform=new float[8];
         private final java.util.IdentityHashMap<Tile,Integer> tileSlots=new java.util.IdentityHashMap<>();
         private final ArrayList<Tile> indexedDock=new ArrayList<>(),indexedGrid=new ArrayList<>();
         private void syncTileNodes(){
@@ -973,7 +1067,7 @@ public final class MainActivity extends Activity {
                 boolean selected=moveMode?(dock==moveDock && index==(dock?dockFocus:gridFocus)):
                     (dock?(page==0&&!focusHeader||page==1&&focusDrawerDock)&&index==dockFocus:page==1&&!focusDrawerDock&&index==gridFocus);
                 float pushed=selected?tilePress.value:0f;
-                MotionProfile.resolveTileTransform(
+                node.pose.resolve(
                     x,y,tile.scale.value,pushed,tile.presence.value,
                     tile.retired,tile.exiting,selected,tile.traveling,
                     dock,tile==edgeTile && edgeRegion==1,
@@ -981,7 +1075,8 @@ public final class MainActivity extends Activity {
                     edgeX.value,edgeY.value,edgeAnchorX,edgeAnchorY,
                     tile.offsetX.velocity,tile.offsetY.velocity,scrollStrain,
                     tile.offsetX.value,tile.offsetY.value,drawer.value,
-                    morphing,tileTransform);
+                    morphing);
+                float[] tileTransform=node.pose.values;
                 float sy=tileTransform[4];
                 // Commit each property once; intermediate base values used to
                 // dirty render nodes even when their final transform was stable.
@@ -1007,7 +1102,7 @@ public final class MainActivity extends Activity {
                 if(entry.getValue().seenGeneration!=generation){removeSceneNode(entry.getValue());iterator.remove();}
             }
             catalog.clearRetired();
-            cacheStaticScene(!sceneMoving()&&!(edgeRegion==1&&edgeDeformed()));
+            cacheStaticScene(!decorationsMoving());
             if(!nativeTiles){nativeTiles=true;invalidateScene();}
         }
         private View headerNode;
@@ -1026,7 +1121,7 @@ public final class MainActivity extends Activity {
             boolean suppressed=popupOwnsHeaderFocus();
             boolean changed=suppressed!=headerFocusSuppressed||headerStamp.isEmpty()||!clock().equals(headerClock)||headerWifi!=controls.wifi||headerSolar!=solar.size()||headerStartup!=startupReveal.value;
             if(changed||clockWidth.busy()||clockChange.busy()||radioChange.busy()||headerButtonsBusy()||(focusHeader&&press.busy())||headerFocusAnim.busy()){
-                headerFocusSuppressed=suppressed;headerClock=clock();headerWifi=controls.wifi;headerSolar=solar.size();headerStartup=startupReveal.value;headerStamp=headerClock+":"+headerWifi+":"+headerSolar+":"+headerStartup;headerNode.invalidate();
+                headerFocusSuppressed=suppressed;headerClock=clock();headerWifi=controls.wifi;headerSolar=solar.size();headerStartup=startupReveal.value;headerStamp="ready";headerNode.invalidate();
             }
         }
         @Override protected void advanceFrame(long frameTimeNanos){
@@ -1036,7 +1131,6 @@ public final class MainActivity extends Activity {
                     android.os.SystemClock.uptimeMillis()>=airPlayEntranceDeadline)){
                 airPlayFrameVisible=true;
                 handler.removeCallbacks(airPlayEntranceFallback);
-                airPlayEntrance.aim(1f);
                 showToast("AirPlay · Nhấn Back để dừng");
                 updateAirPlayTransform();
                 airPlayMatte.setVisibility(View.VISIBLE);
@@ -1077,7 +1171,26 @@ public final class MainActivity extends Activity {
             return popupViewport;
         }
         @Override protected boolean sceneMoving(){
-            return drawer.busy()||listBlur.busy()||!startupStarted||startupReveal.busy()||dockSpring.busy();
+            return listBlur.busy();
+        }
+        @Override protected boolean decorationsMoving(){
+            return drawer.busy()||listBlur.busy()||!startupStarted||startupReveal.busy()||dockSpring.busy()||(edgeRegion==1&&(edgeDeformed()||edgeWasMoving));
+        }
+        private final Rect decorationViewport=new Rect();
+        @Override protected Rect decorationsViewport(){
+            if(!nativeTiles){decorationViewport.set(0,0,getWidth(),getHeight());return decorationViewport;}
+            float top=docTop();
+            decorationViewport.set(Math.max(0,(int)Math.floor(canvasLeft+(UiGeometry.DOCK_LEFT-80f)*canvasScale)),
+                Math.max(0,(int)Math.floor(canvasTop+(top-80f)*canvasScale)),
+                Math.min(getWidth(),(int)Math.ceil(canvasLeft+(UiGeometry.DOCK_LEFT+UiGeometry.DOCK_WIDTH+80f)*canvasScale)),
+                Math.min(getHeight(),(int)Math.ceil(canvasTop+(top+UiGeometry.DOCK_HEIGHT+80f)*canvasScale)));
+            return decorationViewport;
+        }
+        @Override protected void drawDecorations(Canvas c){
+            decorationDrawnDrawer=drawer.value;decorationDrawnTop=docTop();
+            int saved=c.save();c.translate(canvasLeft,canvasTop);c.scale(canvasScale,canvasScale);
+            try{drawHomeAndDrawer(c);}catch(RuntimeException error){renderFailure=error;Log.e(TAG,"render.failed.decorations",error);}
+            finally{c.restoreToCount(saved);}
         }
         @Override protected void drawOverlay(Canvas c){
             int saved=c.save();c.translate(canvasLeft,canvasTop);c.scale(canvasScale,canvasScale);
@@ -1094,6 +1207,7 @@ public final class MainActivity extends Activity {
             finally{textOpacity=1f;c.restoreToCount(saved);}
         }
         private long sceneDrawCount;
+        private float decorationDrawnDrawer,decorationDrawnTop;
         private float sceneDrawnDrawer,sceneDrawnBlur;
         @Override protected void drawScene(Canvas real){
             sceneDrawCount++;sceneDrawnDrawer=drawer.value;sceneDrawnBlur=listBlur.value;
@@ -1104,7 +1218,6 @@ public final class MainActivity extends Activity {
                 canvasTop=(real.getHeight()-UiGeometry.HEIGHT*canvasScale)/2f;
                 int saved=real.save();real.translate(canvasLeft,canvasTop);real.scale(canvasScale,canvasScale);
                 wallpaper(real);
-                drawHomeAndDrawer(real);
                 real.restoreToCount(saved);
                 // Targets may change during drawing, so never miss the first VSYNC after focus changes.
                 if(tilePress.busy()||drawer.busy()||gridScroll.busy()||press.busy()||headerFocusAnim.busy()||menuReveal.busy()||menuContent.busy()||menuSelection.busy()||launchReveal.busy()||returnReveal.busy())
@@ -1166,9 +1279,28 @@ public final class MainActivity extends Activity {
             return true;
         }
         private final Runnable hideToast=()->{toastReveal.aim(0f);invalidate();};
+        private boolean controlsRefreshing;
+        private int controlRequest;
+        private void requestControlRefresh(){
+            if(controlsRefreshing||isDestroyed())return;
+            controlsRefreshing=true;int request=++controlRequest;
+            maintenanceWorker.execute(()->{
+                TvControls.Snapshot snapshot=controls.readState();
+                handler.post(()->{
+                    controlsRefreshing=false;
+                    if(isDestroyed()||!resumed||request!=controlRequest)return;
+                    presentControlStates(snapshot);
+                });
+            });
+        }
         private void refreshControlStates(){
+            // Explicit user actions supersede any periodic snapshot in flight.
+            ++controlRequest;
+            presentControlStates(controls.readState());
+        }
+        private void presentControlStates(TvControls.Snapshot snapshot){
             int oldWifi=controls.wifi,oldConnected=controls.connectedWifiId,oldConnecting=controls.connectingWifiId;
-            controls.refresh();
+            controls.applyState(snapshot);
             presentWifiState(controls.wifi);
             if(controls.wifiToggleFailed){
                 controls.wifiToggleFailed=false;
@@ -1213,7 +1345,7 @@ public final class MainActivity extends Activity {
                 if(launchingTile!=null||returningTile!=null||drawer.busy()||gridScroll.busy()||tilePress.busy()||menuReveal.busy()||tileFocus.selected()!=null&&tileFocus.selected().busy()){
                     handler.postDelayed(this,250);return;
                 }
-                refreshControlStates();if(installTracker!=null)installTracker.poll();
+                requestControlRefresh();if(installTracker!=null)installTracker.poll();
                 if(hasWindowFocus()&&menu==null&&dialogAction==null&&updater!=null){
                     updater.checkIfDue();
                     if(updater.shouldAnnounce())showToast("Có pdmvOS "+updater.version()+" · Nhấn Cài đặt");
@@ -1252,13 +1384,14 @@ public final class MainActivity extends Activity {
         private void paintGlassRegion(Canvas scene,RectF area,int width,int height,int overlays){
             scene.scale(width/area.width(),height/area.height());scene.translate(-area.left,-area.top);
             boolean previous=nativeTiles;
+            glassMaterials.beginCapture();
             try{
                 nativeTiles=true;wallpaper(scene);drawHomeAndDrawer(scene);
                 int saved=scene.save();scene.scale(1f/canvasScale,1f/canvasScale);scene.translate(-canvasLeft,-canvasTop);
                 drawBackdropNodes(scene);scene.restoreToCount(saved);
                 if(overlays>=1 && (menu!=null||closingMenu!=null)){glassMaterials.beginSurface(scene);drawMenu(scene);}
                 if(overlays>=2){glassMaterials.beginSurface(scene);drawToast(scene);}
-            }finally{nativeTiles=previous;}
+            }finally{glassMaterials.endCapture();nativeTiles=previous;}
         }
         private void showToast(String message){
             // Resolve the first backdrop in drawToast without delaying the message.
@@ -1346,33 +1479,35 @@ public final class MainActivity extends Activity {
         private java.util.concurrent.ExecutorService toastWorker;
         private boolean toastWorkPending;
         private volatile boolean toastWorkerClosed;
+        private boolean menuWorkPending;
+        private java.util.concurrent.ExecutorService materialWorker(){
+            if(toastWorker==null)toastWorker=new java.util.concurrent.ThreadPoolExecutor(
+                0,1,15,java.util.concurrent.TimeUnit.SECONDS,new java.util.concurrent.LinkedBlockingQueue<>(),
+                task->new Thread(()->{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);task.run();},"pdmvOS-material"));
+            return toastWorker;
+        }
         private int toastBackdropEpoch;
+        private static final int TOAST_BLUR_RADIUS=5;
         private void invalidateToastBackdrop(){++toastBackdropEpoch;toastSceneKey=Long.MIN_VALUE;}
         private void refreshToastBackdrop(){
+            if(airPlayFrameVisible){refreshAirPlayToastBackdrop();return;}
             long key=toastSceneKey();if(key==toastSceneKey||toastWorkerClosed)return;
             RectF area=new RectF(toastCaptureBounds());
             // A new message has a correct backdrop in its first visible frame.
             if(toastSceneKey==Long.MIN_VALUE){
-                Bitmap blurred=captureGlassRegion(area,12,1);
+                Bitmap blurred=captureGlassRegion(area,TOAST_BLUR_RADIUS,1);
                 glassMaterials.setToastBackdrop(blurred,area);toastSceneKey=key;return;
             }
             // Record View/Drawable commands on UI. Replay the completed immutable
             // picture and blur pixels off-thread; never queue old animation frames.
             if(toastWorkPending)return;
-            if(toastWorker==null){
-                java.util.concurrent.ThreadPoolExecutor executor=new java.util.concurrent.ThreadPoolExecutor(
-                    0,1,15,java.util.concurrent.TimeUnit.SECONDS,new java.util.concurrent.LinkedBlockingQueue<>(),
-                    r->new Thread(()->{
-                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);r.run();
-                    },"pdmvOS-toast"));
-                toastWorker=executor;
-            }
-            Picture picture=recordGlassRegion(area,12,1);int epoch=toastBackdropEpoch;toastWorkPending=true;
+            materialWorker();
+            Picture picture=recordGlassRegion(area,TOAST_BLUR_RADIUS,1);int epoch=toastBackdropEpoch;toastWorkPending=true;
             toastWorker.execute(()->{
                 Bitmap result=null,sample=null;
                 try{
                     sample=Bitmap.createBitmap(picture.getWidth(),picture.getHeight(),Bitmap.Config.ARGB_8888);
-                    new Canvas(sample).drawPicture(picture);result=WallpaperStore.blur(sample,12);result.prepareToDraw();
+                    new Canvas(sample).drawPicture(picture);result=WallpaperStore.blur(sample,TOAST_BLUR_RADIUS);result.prepareToDraw();
                 }catch(RuntimeException|OutOfMemoryError error){Log.w(TAG,"Toast blur unavailable",error);}
                 finally{if(sample!=null)sample.recycle();}
                 Bitmap ready=result;
@@ -1383,6 +1518,65 @@ public final class MainActivity extends Activity {
                     if(ready!=null){glassMaterials.setToastBackdrop(ready,area);toastSceneKey=key;invalidate();}
                 });
             });
+        }
+        private Bitmap airPlayToastFrame,airPlayToastBackground;
+        private final Paint airPlayToastUnderlay=new Paint(3);
+        private final Matrix airPlayToastMatrix=new Matrix();
+        private final RectF airPlayToastArea=new RectF();
+        private void setAirPlayToastBackdrop(Bitmap bitmap,RectF area){
+            airPlayToastBackground=bitmap;airPlayToastArea.set(area);
+            airPlayToastUnderlay.setShader(new android.graphics.BitmapShader(bitmap,android.graphics.Shader.TileMode.CLAMP,android.graphics.Shader.TileMode.CLAMP));
+            glassMaterials.setToastBackdrop(bitmap,area);
+        }
+        private boolean airPlayToastCopyPending;
+        private long airPlayToastNextCopy;
+        private int airPlayToastSamples,airPlayToastSourceSession,airPlayToastGeneration;
+        private final Runnable airPlayToastRefresh=()->{if(airPlayFrameVisible&&toastReveal.value>.001f)invalidate();};
+        private Bitmap airPlayToastPixels(Bitmap frame,RectF area){
+            Bitmap sample=Bitmap.createBitmap(Math.max(1,(int)Math.ceil(area.width()/4f)),Math.max(1,(int)Math.ceil(area.height()/4f)),Bitmap.Config.ARGB_8888);
+            Canvas canvas=new Canvas(sample);canvas.drawColor(Color.BLACK);
+            canvas.scale(sample.getWidth()/area.width(),sample.getHeight()/area.height());canvas.translate(-area.left,-area.top);
+            if(frame!=null){
+                float fit=Math.min(UiGeometry.WIDTH/frame.getWidth(),UiGeometry.HEIGHT/frame.getHeight());
+                float width=frame.getWidth()*fit,height=frame.getHeight()*fit;
+                canvas.drawBitmap(frame,null,new RectF((UiGeometry.WIDTH-width)/2,(UiGeometry.HEIGHT-height)/2,(UiGeometry.WIDTH+width)/2,(UiGeometry.HEIGHT+height)/2),new Paint(3));
+            }
+            try{return WallpaperStore.blur(sample,TOAST_BLUR_RADIUS);}finally{sample.recycle();}
+        }
+        private void refreshAirPlayToastBackdrop(){
+            RectF area=new RectF(toastCaptureBounds());
+            if(toastSceneKey==Long.MIN_VALUE){
+                // Never let a previous launcher texture show through while PixelCopy is pending.
+                setAirPlayToastBackdrop(airPlayToastPixels(airPlayToastFrame,area),area);toastSceneKey=0;
+            }
+            if(android.os.SystemClock.uptimeMillis()<airPlayToastNextCopy||airPlayToastCopyPending||toastWorkerClosed||airPlaySurface==null||!airPlaySurface.videoSurface.getHolder().getSurface().isValid())return;
+            airPlayToastCopyPending=true;airPlayToastNextCopy=android.os.SystemClock.uptimeMillis()+120;
+            int session=airPlaySession,epoch=toastBackdropEpoch,generation=airPlayToastGeneration;
+            float scale=480f/Math.max(airPlayWidth,airPlayHeight);
+            Bitmap frame=Bitmap.createBitmap(Math.max(1,Math.round(airPlayWidth*scale)),Math.max(1,Math.round(airPlayHeight*scale)),Bitmap.Config.ARGB_8888);
+            try{
+                android.view.PixelCopy.request(airPlaySurface.videoSurface,frame,result->{
+                    if(result!=android.view.PixelCopy.SUCCESS||!airPlayFrameVisible||session!=airPlaySession||generation!=airPlayToastGeneration||toastWorkerClosed){
+                        frame.recycle();airPlayToastCopyPending=false;
+                        handler.removeCallbacks(airPlayToastRefresh);handler.postDelayed(airPlayToastRefresh,120);return;
+                    }
+                    materialWorker().execute(()->{
+                        Bitmap blurred=null;
+                        try{blurred=airPlayToastPixels(frame,area);blurred.prepareToDraw();}
+                        catch(RuntimeException|OutOfMemoryError failure){Log.w(TAG,"AirPlay toast blur unavailable",failure);}
+                        Bitmap ready=blurred;
+                        handler.post(()->{
+                            airPlayToastCopyPending=false;
+                            if(!airPlayFrameVisible||session!=airPlaySession||generation!=airPlayToastGeneration||toastWorkerClosed){frame.recycle();if(ready!=null)ready.recycle();return;}
+                            if(airPlayToastFrame!=null)airPlayToastFrame.recycle();airPlayToastFrame=frame;
+                            if(ready!=null&&epoch==toastBackdropEpoch){
+                                setAirPlayToastBackdrop(ready,area);toastSceneKey=0;airPlayToastSourceSession=session;airPlayToastSamples++;invalidate();
+                            }else if(ready!=null)ready.recycle();
+                            handler.removeCallbacks(airPlayToastRefresh);handler.postDelayed(airPlayToastRefresh,120);
+                        });
+                    });
+                },handler);
+            }catch(RuntimeException failure){frame.recycle();airPlayToastCopyPending=false;}
         }
         private void drawToast(Canvas c){
             if(toastReveal.value<.001f)return;
@@ -1396,6 +1590,15 @@ public final class MainActivity extends Activity {
             Paint.FontMetrics metrics=measurePaint.getFontMetrics();
             float h=Math.max(28,metrics.descent-metrics.ascent)+32;
             float w=Math.max(88,toastWidth.value);
+            if(airPlayFrameVisible&&airPlayToastBackground!=null){
+                // Supply the real scene beneath the translucent coating as well:
+                // otherwise its remaining transparency still exposes the launcher.
+                float scale=airPlayToastArea.width()/airPlayToastBackground.getWidth();
+                airPlayToastMatrix.setScale(scale,scale);
+                airPlayToastMatrix.postTranslate(airPlayToastArea.left,airPlayToastArea.top-(UiGeometry.HEIGHT-TOAST_TOP)*(1-toastReveal.value));
+                airPlayToastUnderlay.getShader().setLocalMatrix(airPlayToastMatrix);
+                c.drawRoundRect(960-w/2,TOAST_TOP,960+w/2,TOAST_TOP+h,h/2,h/2,airPlayToastUnderlay);
+            }
             material(c,960-w/2,TOAST_TOP,w,h,h/2,4);
             drawSolar(c,"info",960-w/2+38,TOAST_TOP+h/2,28,accent());
             float content=UiGeometry.clamp(toastChange.value,0,1);
@@ -1814,15 +2017,18 @@ public final class MainActivity extends Activity {
         }
         void closeAirPlayDisplay(){
             if(!airPlayDisplayVisible)return;
+            airPlayToastGeneration++;
             airPlayDisplayVisible=false;airPlayFrameVisible=false;
             airPlayFrameReady=false;airPlayReturningFromApp=false;
             handler.removeCallbacks(airPlayEntranceFallback);
-            settleReturnState(airPlayEntrance,0f);
             if(airPlayWifiLock!=null){
-                airPlayWifiLock.release();
+                try{if(airPlayWifiLock.isHeld())airPlayWifiLock.release();}
+                catch(RuntimeException unavailable){Log.w("AirPlayReceiver","Wi-Fi lock release unavailable",unavailable);}
                 airPlayWifiLock=null;
             }
             clearToast();
+            if(airPlayToastFrame!=null){airPlayToastFrame.recycle();airPlayToastFrame=null;}
+            airPlayToastSourceSession=0;airPlayToastBackground=null;airPlayToastUnderlay.setShader(null);
             airPlaySurface.setVisibility(View.GONE);
             airPlayMatte.setVisibility(View.GONE);
             AirPlayReceiver.getInstance().setSurface(null);
@@ -1863,81 +2069,49 @@ public final class MainActivity extends Activity {
             airPlayEntranceDeadline=android.os.SystemClock.uptimeMillis()+500;
             handler.postAtTime(airPlayEntranceFallback,airPlayEntranceDeadline);
         }
-        private float airPlayToastProgress(){return UiGeometry.clamp(toastReveal.value,0f,1f);}
         private final class AirPlaySurface extends android.widget.FrameLayout {
-            private android.view.Surface textureSurface;
-            private float frameWidth,frameHeight;
-            private int surfaceWidth,surfaceHeight;
+            // Buffer resolution remains independent of the animated View geometry.
+            private final SurfaceView videoSurface;
+            private int bufferWidth,bufferHeight;
             AirPlaySurface(){
                 super(MainActivity.this);
-                View videoView;
-                if(android.os.Build.VERSION.SDK_INT==28
-                    &&"BRAVIA_ATV3_4K".equalsIgnoreCase(android.os.Build.DEVICE)){
-                    // Compose the video in the window on this BRAVIA. Its hardware
-                    // overlay can show stale pixels when the video layer is scaled.
-                    android.view.TextureView texture=new android.view.TextureView(MainActivity.this);
-                    texture.setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener(){
-                        @Override public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture source,int w,int h){
-                            textureSurface=new android.view.Surface(source);
-                            if(airPlayDisplayVisible)AirPlayReceiver.getInstance().setSurface(textureSurface);
-                        }
-                        @Override public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture source,int w,int h){}
-                        @Override public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture source){}
-                        @Override public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture source){
-                            AirPlayReceiver.getInstance().setSurface(null);
-                            textureSurface.release();
-                            textureSurface=null;
-                            return true;
-                        }
-                    });
-                    videoView=texture;
-                }else{
-                    SurfaceView surface=new SurfaceView(MainActivity.this);
-                    surface.getHolder().addCallback(new SurfaceHolder.Callback(){
-                        @Override public void surfaceCreated(SurfaceHolder holder){
-                            if(airPlayDisplayVisible)AirPlayReceiver.getInstance().setSurface(holder.getSurface());
-                        }
-                        @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h){}
-                        @Override public void surfaceDestroyed(SurfaceHolder holder){
-                            AirPlayReceiver.getInstance().setSurface(null);
-                        }
-                    });
-                    videoView=surface;
-                }
-                addView(videoView,new android.widget.FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT));
+                videoSurface=new SurfaceView(MainActivity.this);
+                videoSurface.getHolder().addCallback(new SurfaceHolder.Callback(){
+                    @Override public void surfaceCreated(SurfaceHolder holder){
+                        if(airPlayDisplayVisible)AirPlayReceiver.getInstance().setSurface(holder.getSurface());
+                    }
+                    @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h){}
+                    @Override public void surfaceDestroyed(SurfaceHolder holder){AirPlayReceiver.getInstance().setSurface(null);}
+                });
+                addView(videoSurface,new android.widget.FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT,Gravity.CENTER));
             }
             @Override protected void onVisibilityChanged(View changedView,int visibility){
                 super.onVisibilityChanged(changedView,visibility);
-                if(changedView==this&&visibility==View.VISIBLE&&airPlayDisplayVisible&&textureSurface!=null){
-                    AirPlayReceiver.getInstance().setSurface(textureSurface);
-                }
+                if(changedView==this&&visibility==View.VISIBLE&&airPlayDisplayVisible&&videoSurface!=null
+                    &&videoSurface.getHolder().getSurface().isValid())AirPlayReceiver.getInstance().setSurface(videoSurface.getHolder().getSurface());
             }
-            void updateFrame(float width,float height,float entrance){
-                int w=getWidth(),h=getHeight();
-                setTranslationY(-(h+height)*.5f*(1f-entrance));
-                if(width==frameWidth&&height==frameHeight&&w==surfaceWidth&&h==surfaceHeight)return;
-                frameWidth=width;frameHeight=height;
-                surfaceWidth=w;surfaceHeight=h;
-                setScaleX(width/w);
-                setScaleY(height/h);
+            void updateFrame(){
+                int w=getWidth(),h=getHeight();if(w<=0||h<=0)return;
+                if(bufferWidth!=airPlayWidth||bufferHeight!=airPlayHeight){
+                    bufferWidth=airPlayWidth;bufferHeight=airPlayHeight;
+                    videoSurface.getHolder().setFixedSize(bufferWidth,bufferHeight);
+                }
+                float fit=Math.min((float)w/airPlayWidth,(float)h/airPlayHeight);
+                int baseW=Math.max(1,Math.round(fit*airPlayWidth)),baseH=Math.max(1,Math.round(fit*airPlayHeight));
+                android.widget.FrameLayout.LayoutParams params=(android.widget.FrameLayout.LayoutParams)videoSurface.getLayoutParams();
+                if(params.width!=baseW||params.height!=baseH){params.width=baseW;params.height=baseH;videoSurface.setLayoutParams(params);}
+                setTranslationY(0f);setScaleX(1f);setScaleY(1f);
             }
         }
         private void updateAirPlayTransform(){
             if(airPlaySurface==null)return;
             float w=airPlaySurface.getWidth(),h=airPlaySurface.getHeight();
             if(w<=0||h<=0)return;
-            float progress=airPlayToastProgress();
-            float compactProgress=airPlayEntrance.busy()?1f:progress;
-            airPlayMatte.setAlpha(1f-compactProgress);
-            // Interpolate one aspect-preserving scale with the toast spring.
-            float available=h*(1-2*AIRPLAY_TOAST_SPACE/UiGeometry.HEIGHT);
-            float expanded=Math.min(w/airPlayWidth,h/airPlayHeight);
-            float compact=Math.min(w/airPlayWidth,available/airPlayHeight);
-            float scale=expanded+(compact-expanded)*compactProgress;
-            float videoW=scale*airPlayWidth,videoH=scale*airPlayHeight;
-            airPlaySurface.updateFrame(videoW,videoH,airPlayEntrance.value);
+            airPlayMatte.setAlpha(1f);
+            airPlaySurface.updateFrame();
         }
         private void clearToast(){
+            handler.removeCallbacks(airPlayToastRefresh);
             handler.removeCallbacks(hideToast);
             settleReturnState(toastReveal,0f);
             toastMessage="";previousToast="";
@@ -2215,12 +2389,15 @@ public final class MainActivity extends Activity {
          * rendering them on a background thread yielded background-only app tiles on Sony.
          * Preprocessing is progressive and never part of the drawing loop. */
         private Bitmap prepareTileBitmap(Tile tile){
+            tile.artworkKind=0;
             Bitmap out=Bitmap.createBitmap(TILE_BITMAP_W,TILE_BITMAP_H,Bitmap.Config.ARGB_8888);
             Canvas surface=new Canvas(out);
             if(tile.packageName==null){
                 int saved=surface.save();surface.scale(TILE_BITMAP_W/UiGeometry.TILE_MAX_WIDTH,TILE_BITMAP_H/UiGeometry.TILE_MAX_HEIGHT);
-                drawShortcut(surface,tile,UiGeometry.TILE_MAX_WIDTH/2f,UiGeometry.TILE_MAX_HEIGHT/2f,0,0,UiGeometry.TILE_MAX_WIDTH,UiGeometry.TILE_MAX_HEIGHT);
-                surface.restoreToCount(saved);return out;
+                glassMaterials.beginCapture();
+                try{drawShortcut(surface,tile,UiGeometry.TILE_MAX_WIDTH/2f,UiGeometry.TILE_MAX_HEIGHT/2f,0,0,UiGeometry.TILE_MAX_WIDTH,UiGeometry.TILE_MAX_HEIGHT);}
+                finally{glassMaterials.endCapture();surface.restoreToCount(saved);}
+                return out;
             }
             surface.drawColor(0xff34343d);
             boolean detail=drawArtworkDrawable(surface,out,tile.artwork,tile.banner,tile.packageName);
@@ -2228,6 +2405,7 @@ public final class MainActivity extends Activity {
                 try{
                     Drawable icon=getPackageManager().getApplicationIcon(tile.packageName);
                     if(icon!=null){
+                        tile.artworkKind=1;
                         // The primary banner often contains just a flat brand background.
                         // Replace it with a known, independent application icon instead.
                         surface.drawColor(0xff34343d);
@@ -2235,7 +2413,7 @@ public final class MainActivity extends Activity {
                     }
                 }catch(Throwable e){Log.w(TAG,"Icon fallback unavailable: "+tile.id,e);}
             }
-            if(!detail)drawArtworkLabelFallback(surface,out,tile.label);
+            if(!detail){tile.artworkKind=2;drawArtworkLabelFallback(surface,out,tile.label);}
             Log.d(TAG,"artwork.ready id="+tile.id+" detail="+detail);
             return out; // Source stays rectangular until its one-time antialiased texture preparation.
         }
@@ -2294,9 +2472,10 @@ public final class MainActivity extends Activity {
         }
         private int artworkCursor=0;
         private boolean artworkWarmScheduled=false;
+        private boolean artworkWorkPending;
         private final Runnable artworkStep=new Runnable(){
             @Override public void run(){
-                if(!resumed||!artworkWarmScheduled||catalog==null)return;
+                if(!resumed||!artworkWarmScheduled||catalog==null||artworkWorkPending)return;
                 SpringValue focused=tileFocus.selected();
                 if(launchingTile!=null||returningTile!=null&&(!returnWaiting||returningTile.image!=null)){
                     // While waiting for the Home window, only the source texture
@@ -2314,22 +2493,36 @@ public final class MainActivity extends Activity {
                     try{bitmap=prepareTileBitmap(tile);}
                     catch(Throwable e){Log.e(TAG,"Artwork failed for "+tile.id,e);}
                     if(bitmap!=null){
-                        tile.image=maskArtwork(bitmap);
-                        if(tile.image!=bitmap)bitmap.recycle();
-                        tile.image.prepareToDraw();
-                        tile.preparationAttempted=true;
-                        // The prepared texture owns the pixels now. Do not keep the
-                        // package's original high-density drawable alive as well.
-                        tile.artwork=null;
-                        if(tile==returningTile&&returnWaiting)captureMorphOrigin(tile);
+                        Bitmap source=bitmap,previous=tile.image;
+                        Drawable original=tile.artwork;long revision=tile.packageRevision;String label=tile.label;
+                        artworkWorkPending=true;
+                        maintenanceWorker.execute(()->{
+                            Bitmap result=null;
+                            try{result=maskArtwork(source);}
+                            catch(RuntimeException|OutOfMemoryError error){Log.w(TAG,"Artwork mask failed: "+tile.id,error);}
+                            finally{source.recycle();}
+                            Bitmap ready=result;
+                            handler.post(()->{
+                                artworkWorkPending=false;
+                                if(isDestroyed()||tile.retired||catalog.lookup(tile.id)!=tile||tile.packageRevision!=revision
+                                    ||tile.artwork!=original||tile.image!=previous||!tile.label.equals(label)){
+                                    if(ready!=null)ready.recycle();
+                                }else if(ready!=null){
+                                    tile.image=ready;tile.preparationAttempted=true;tile.artwork=null;
+                                    if(tile==returningTile&&returnWaiting)captureMorphOrigin(tile);
+                                    if(nativeTiles)invalidate();else invalidateScene();
+                                }
+                                if(resumed&&artworkWarmScheduled)postOnAnimation(this);
+                            });
+                        });
+                        return;
                     }
-                    invalidateScene();
                     // Prepare one resource per vsync to avoid blocking the renderer.
                     postOnAnimation(this);
                     return;
                 }
                 artworkWarmScheduled=false;
-                tileSourcePixels=null;tileMaskedPixels=null;
+                maintenanceWorker.execute(artworkMasker::clear);
             }
         };
         void scheduleArtworkWarmup(){
@@ -2354,23 +2547,9 @@ public final class MainActivity extends Activity {
             paint.setColor(((int)(238*reveal)<<24)|0xffffff);c.drawArc(cx-r,cy-r,cx+r,cy+r,-90f,360f*UiGeometry.clamp(tile.installSweep.value,0f,1f),true,paint);
             paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(2f*w/252f);paint.setColor(((int)(221*reveal)<<24)|0xffffff);c.drawCircle(cx,cy,r,paint);paint.setStyle(Paint.Style.FILL);
         }
-        private int[] tileSourcePixels,tileMaskedPixels;
+        private final ArtworkMasker artworkMasker=new ArtworkMasker();
         private Bitmap maskArtwork(Bitmap source){
-            int mw=TILE_BITMAP_W+4,mh=TILE_BITMAP_H+4;
-            Bitmap masked=Bitmap.createBitmap(mw,mh,Bitmap.Config.ARGB_8888);
-            Canvas c=new Canvas(masked);c.translate(2f,2f);
-            paint.reset();paint.setAntiAlias(true);paint.setFilterBitmap(true);
-            paint.setShader(new BitmapShader(source,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP));
-            float sourceRadius=ArtworkTransform.sourceRadius(UiGeometry.TILE_RADIUS,TILE_BITMAP_W,UiGeometry.TILE_MAX_WIDTH);
-            drawSquircle(c,0f,0f,TILE_BITMAP_W,TILE_BITMAP_H,sourceRadius,paint);
-            paint.setShader(null);
-            if(tileSourcePixels==null)tileSourcePixels=new int[TILE_BITMAP_W*TILE_BITMAP_H];
-            if(tileMaskedPixels==null)tileMaskedPixels=new int[mw*mh];
-            source.getPixels(tileSourcePixels,0,TILE_BITMAP_W,0,0,TILE_BITMAP_W,TILE_BITMAP_H);
-            masked.getPixels(tileMaskedPixels,0,mw,0,0,mw,mh);
-            ArtworkTransform.smoothCorners(tileSourcePixels,tileMaskedPixels,TILE_BITMAP_W,TILE_BITMAP_H,2,sourceRadius,3.05f);
-            masked.setPixels(tileMaskedPixels,0,mw,0,0,mw,mh);
-            masked.setHasMipMap(true);return masked;
+            return artworkMasker.mask(source);
         }
         private final android.graphics.ColorFilter[] focusTints=createFocusTints();
         private android.graphics.ColorFilter[] createFocusTints(){
@@ -2837,10 +3016,31 @@ public final class MainActivity extends Activity {
             if(add)scheduleArtworkWarmup();invalidate();
         }
         private void refreshPackages(boolean force){
-            Runnable refresh=catalog.pendingRefresh(force);
-            if(refresh==null)return;
-            animateCatalogChange(refresh);scheduleArtworkWarmup();
+            packageRefreshAgain|=force;
+            if(packageRefreshing||isDestroyed())return;
+            long now=android.os.SystemClock.uptimeMillis();
+            if(!packageRefreshAgain&&now-lastPackageScan<30_000)return;
+            lastPackageScan=now;packageScanCount++;
+            packageRefreshing=true;
+            java.util.function.Supplier<Runnable> scan=catalog.prepareRefresh(packageRefreshAgain);
+            packageRefreshAgain=false;
+            maintenanceWorker.execute(()->{
+                Runnable prepared=null;boolean failed=false;
+                try{prepared=scan.get();}catch(RuntimeException error){failed=true;Log.w(TAG,"Catalog scan failed",error);}
+                final Runnable refresh=prepared;final boolean scanFailed=failed;
+                handler.post(()->{
+                    packageRefreshing=false;
+                    if(scanFailed)lastPackageScan=0;
+                    if(isDestroyed())return;
+                    if(!resumed){packageDirty=true;return;}
+                    if(packageRefreshAgain){refreshPackages(true);return;}
+                    if(refresh!=null){animateCatalogChange(refresh);scheduleArtworkWarmup();applyInstallStates();}
+                });
+            });
         }
+        private boolean packageRefreshing,packageRefreshAgain;
+        private long lastPackageScan=android.os.SystemClock.uptimeMillis();
+        private int packageScanCount;
         private void animateCatalogChange(Runnable change){
             HashMap<String,float[]> before=allPositions();
             change.run();
@@ -2968,7 +3168,33 @@ public final class MainActivity extends Activity {
             }
             settleReturnState(menuContent,1f);
             menuReveal.aim(1f,m.anchored()?MenuMotion.OPEN_K:MotionProfile.MENU_OPEN_K,m.anchored()?MenuMotion.OPEN_D:MotionProfile.MENU_OPEN_D);
+            if(m.backdrop==null){RectF area=menuCaptureArea(m);requestMenuBackdrop(m,area,underlyingSceneKey(area),true);}
             invalidate();
+        }
+        private RectF menuCaptureArea(Menu m){
+            RectF region=menuRect(m);
+            if(inputMenuOutgoing!=null)region.union(inputMenuOrigin);
+            if(m.anchored()){region.union(m.left-150f,m.top-100f,m.left+150f,m.top+100f);region.inset(-24f,-24f);}
+            return glassCaptureArea(region);
+        }
+        private void requestMenuBackdrop(Menu m,RectF area,long key,boolean first){
+            if(menuWorkPending||toastWorkerClosed)return;
+            Picture picture=recordGlassRegion(area,6,0);menuWorkPending=true;
+            materialWorker().execute(()->{
+                Bitmap sample=null,result=null;
+                try{
+                    sample=Bitmap.createBitmap(picture.getWidth(),picture.getHeight(),Bitmap.Config.ARGB_8888);
+                    new Canvas(sample).drawPicture(picture);result=WallpaperStore.blur(sample,3);result.prepareToDraw();
+                }catch(RuntimeException|OutOfMemoryError error){Log.w(TAG,"Menu backdrop unavailable",error);}
+                finally{if(sample!=null)sample.recycle();}
+                Bitmap ready=result;
+                if(toastWorkerClosed){if(ready!=null)ready.recycle();return;}
+                handler.post(()->{
+                    menuWorkPending=false;
+                    if(toastWorkerClosed||(m!=menu&&m!=closingMenu)||first&&m.backdrop!=null){if(ready!=null)ready.recycle();return;}
+                    if(ready!=null){m.backdrop=ready;m.backdropArea=area;m.backdropKey=key;invalidateOverlay();}
+                });
+            });
         }
         private void refreshMenuBackdrop(Menu m){
             // The flight crosses the source tile as its press spring releases.
@@ -2978,16 +3204,13 @@ public final class MainActivity extends Activity {
             if(m.anchored()&&m.backdrop!=null&&(menuReveal.busy()||inputMenuOutgoing!=null)){
                 glassMaterials.setMenuBackdrop(m.backdrop,m.backdropArea);return;
             }
-            RectF region=menuRect(m);
-            if(inputMenuOutgoing!=null)region.union(inputMenuOrigin);
-            if(m.anchored()){region.union(m.left-150f,m.top-100f,m.left+150f,m.top+100f);region.inset(-24f,-24f);}
-            RectF area=glassCaptureArea(region);long key=underlyingSceneKey(area);
+            RectF area=menuCaptureArea(m);long key=underlyingSceneKey(area);
             if(m.sourceHeader==0&&m.wifiHeight.busy()&&m.backdrop!=null&&m.backdropArea.contains(area)){
                 glassMaterials.setMenuBackdrop(m.backdrop,m.backdropArea);return;
             }
-            if(m.backdrop==null||key!=m.backdropKey||!area.equals(m.backdropArea)){
+            if(m.backdrop==null||!area.equals(m.backdropArea)){
                 m.backdrop=captureGlassRegion(area,6,0);m.backdropArea=area;m.backdropKey=key;
-            }
+            }else if(key!=m.backdropKey)requestMenuBackdrop(m,area,key,false);
             glassMaterials.setMenuBackdrop(m.backdrop,m.backdropArea);
         }
         private int withOpacity(int color,float opacity){return (Math.round(Color.alpha(color)*opacity)<<24)|(color&0x00ffffff);}
@@ -3036,11 +3259,32 @@ public final class MainActivity extends Activity {
         private final android.util.LruCache<String,Bitmap> textTextures=new android.util.LruCache<String,Bitmap>(2*1024*1024){
             @Override protected int sizeOf(String key,Bitmap image){return image.getAllocationByteCount();}
         };
+        private static final float TEXT_RASTER_SCALE=2f;
+        private final java.util.WeakHashMap<Bitmap,Integer> textInks=new java.util.WeakHashMap<>();
+        private static final String[] COMMON_MENU_LABELS={"Mở","Sắp xếp ứng dụng","Bỏ ghim khỏi Dock","Ghim vào Dock","Gỡ cài đặt","Thông tin ứng dụng","Ghim ứng dụng"};
+        private int menuWarmCursor;
+        private final Runnable menuWarmup=new Runnable(){
+            @Override public void run(){
+                int count=COMMON_MENU_LABELS.length+catalog.dock.size();
+                if(!resumed||menuWarmCursor>=count)return;
+                if(motionWasActive||holdingOK||menu!=null||closingMenu!=null){handler.postDelayed(this,180);return;}
+                if(menuWarmCursor<COMMON_MENU_LABELS.length)menuLabel(COMMON_MENU_LABELS[menuWarmCursor],"",POPUP_TEXT_SIZE,false,(int)MENU_ROW,0f);
+                else menuLabel(catalog.dock.get(menuWarmCursor-COMMON_MENU_LABELS.length).label,"",POPUP_TITLE_SIZE,true,(int)MENU_HEADER,0f);
+                if(++menuWarmCursor<count)postOnAnimation(this);
+            }
+        };
+        private Bitmap textBitmap(int width,int height){
+            return textBitmap(width,height,fg());
+        }
+        private Bitmap textBitmap(int width,int height,int ink){
+            Bitmap image=Bitmap.createBitmap(width*2,height*2,Bitmap.Config.ALPHA_8);textInks.put(image,ink);return image;
+        }
+        private Canvas textCanvas(Bitmap image){Canvas c=new Canvas(image);c.scale(TEXT_RASTER_SCALE,TEXT_RASTER_SCALE);return c;}
         private Bitmap tileLabelBitmap(String label){
             String key="tile-lbl|"+label;
             Bitmap cached=textTextures.get(key);if(cached!=null)return cached;
-            Bitmap image=Bitmap.createBitmap(252,36,Bitmap.Config.ARGB_8888);
-            Canvas surface=new Canvas(image);
+            Bitmap image=textBitmap(252,36);
+            Canvas surface=textCanvas(image);
             textOpacity=1f;
             drawFittedText(surface,label,126f,24f,UiGeometry.APP_LABEL_SIZE,fg(),239f);
             image.prepareToDraw();textTextures.put(key,image);return image;
@@ -3048,8 +3292,8 @@ public final class MainActivity extends Activity {
         private Bitmap toastLabelBitmap(String message,int width,int height,float baseline){
             String key="toast|"+width+"|"+height+"|"+message;
             Bitmap cached=textTextures.get(key);if(cached!=null)return cached;
-            Bitmap image=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
-            Canvas surface=new Canvas(image);
+            Bitmap image=textBitmap(width,height);
+            Canvas surface=textCanvas(image);
             textOpacity=1f;
             drawSettingsText(surface,message,0f,baseline,24,fg(),false,width);
             image.prepareToDraw();textTextures.put(key,image);return image;
@@ -3058,8 +3302,8 @@ public final class MainActivity extends Activity {
             ArrayList<String> lines=dialogLines();
             String key="dlg-body|"+height+"|"+dialogTitle+"|"+dialogBody;
             Bitmap cached=textTextures.get(key);if(cached!=null)return cached;
-            Bitmap image=Bitmap.createBitmap((int)DIALOG_WIDTH,Math.max(1,height),Bitmap.Config.ARGB_8888);
-            Canvas surface=new Canvas(image);
+            Bitmap image=textBitmap((int)DIALOG_WIDTH,Math.max(1,height));
+            Canvas surface=textCanvas(image);
             textOpacity=1f;
             configureTextPaint(measurePaint,POPUP_TITLE_SIZE,true);
             float textLeft=UiGeometry.POPUP_TITLE_INSET;
@@ -3076,8 +3320,8 @@ public final class MainActivity extends Activity {
             int w=Math.max(1,width);
             String key="dlg-btn|"+w+"|"+ink+"|"+label;
             Bitmap cached=textTextures.get(key);if(cached!=null)return cached;
-            Bitmap image=Bitmap.createBitmap(w,(int)UiGeometry.POPUP_ROW_HEIGHT,Bitmap.Config.ARGB_8888);
-            Canvas surface=new Canvas(image);
+            Bitmap image=textBitmap(w,(int)UiGeometry.POPUP_ROW_HEIGHT,ink);
+            Canvas surface=textCanvas(image);
             textOpacity=1f;
             configureTextPaint(measurePaint,POPUP_TEXT_SIZE,false);
             float baseline=(UiGeometry.POPUP_ROW_HEIGHT-measurePaint.ascent()-measurePaint.descent())/2f;
@@ -3091,13 +3335,18 @@ public final class MainActivity extends Activity {
         private Bitmap menuLabel(String label,String suffix,float size,boolean bold,int height,float rightPadding,float leftPadding){
             String key="clear|"+size+"|"+bold+"|"+height+"|"+label+"|"+suffix+"|"+rightPadding+"|"+leftPadding;
             Bitmap cached=menuTextures.get(key);if(cached!=null)return cached;
-            Bitmap image=Bitmap.createBitmap((int)MENU_WIDTH,height,Bitmap.Config.ARGB_8888);
-            Canvas c=new Canvas(image);
             configureTextPaint(measurePaint,size,bold);Paint.FontMetrics fm=measurePaint.getFontMetrics();
             float baseline=bold?UiGeometry.POPUP_TITLE_INSET-fm.ascent:(MENU_ITEM_HEIGHT-fm.ascent-fm.descent)/2f;
             float inset=bold?UiGeometry.POPUP_TITLE_INSET:MENU_PAD+UiGeometry.POPUP_TEXT_PADDING;
             float available=MENU_WIDTH-2*inset-rightPadding-leftPadding;
             inset+=leftPadding;
+            // Preserve the logical origin and baseline; omit only unused right/bottom
+            // transparency instead of uploading an entire 440x80 row at double density.
+            int usedWidth=suffix.isEmpty()?Math.min((int)MENU_WIDTH,(int)Math.ceil(inset+Math.min(available,measurePaint.measureText(normalizedText(label)))+8f)):(int)MENU_WIDTH;
+            int usedHeight=Math.min(height,(int)Math.ceil(baseline+fm.bottom+8f));
+            Bitmap image=suffix.isEmpty()?textBitmap(Math.max(1,usedWidth),Math.max(1,usedHeight)):
+                Bitmap.createBitmap(Math.max(1,usedWidth)*2,Math.max(1,usedHeight)*2,Bitmap.Config.ARGB_8888);
+            Canvas c=textCanvas(image);
             if(suffix.isEmpty()){
                 drawSettingsText(c,label,inset,baseline,size,fg(),bold,available);
             }else{
@@ -3136,8 +3385,9 @@ public final class MainActivity extends Activity {
         }
         private void menuBitmap(Canvas c,Bitmap bitmap,float x,float y,float opacity){
             paint.reset();paint.setAntiAlias(true);paint.setFilterBitmap(true);paint.setDither(true);
+            Integer ink=textInks.get(bitmap);if(ink!=null)paint.setColor(ink);
             paint.setAlpha(Math.round(255f*UiGeometry.clamp(opacity,0f,1f)));
-            bounds.set(x,y,x+bitmap.getWidth(),y+bitmap.getHeight());c.drawBitmap(bitmap,null,bounds,paint);
+            bounds.set(x,y,x+bitmap.getWidth()/TEXT_RASTER_SCALE,y+bitmap.getHeight()/TEXT_RASTER_SCALE);c.drawBitmap(bitmap,null,bounds,paint);
         }
         private void drawMenu(Canvas c){
             Menu m=menu!=null?menu:closingMenu;if(m==null || m.header==null)return;
@@ -3413,8 +3663,9 @@ public final class MainActivity extends Activity {
             for(SpringValue row:drawerFlow.rows)settleReturnState(row,progress);
         }
         private void deferReturnUntilVisible(){
-            returnVisibleAt=android.os.SystemClock.uptimeMillis()+120;
-            if(returnWaiting){handler.removeCallbacks(returnWindowReady);handler.postDelayed(returnWindowReady,120);}
+            long delay=returnWindowEntered?32:120;
+            returnVisibleAt=android.os.SystemClock.uptimeMillis()+delay;
+            if(returnWaiting){handler.removeCallbacks(returnWindowReady);handler.postDelayed(returnWindowReady,delay);}
         }
         private void startVisibleReturn(){
             if(!returnWaiting||returningTile==null||!resumed||!hasWindowFocus()||getWidth()==0||android.os.SystemClock.uptimeMillis()<returnVisibleAt)return;
@@ -3459,6 +3710,73 @@ public final class MainActivity extends Activity {
         private final RectF morphOrigin=new RectF(),morphBounds=new RectF(),morphCrop=new RectF(),morphDamage=new RectF();
         private final Matrix morphMatrix=new Matrix();
         private Bitmap morphBitmap,morphTexture,morphTextureSource;
+        private Tile previewWanted;
+        private boolean previewWorkPending;
+        private int previewEpoch;
+        private long detailedPreviewBuilds;
+        private void scheduleFocusedPreparation(Tile tile){
+            if(previewWanted==tile)return;
+            previewWanted=tile;++previewEpoch;handler.removeCallbacks(focusedPreparation);
+            if(tile!=null&&tile.packageName!=null)handler.postDelayed(focusedPreparation,250);
+        }
+        private boolean canPrepareFocused(){
+            return resumed&&!isDestroyed()&&!motionWasActive&&!holdingOK&&!moveMode&&menu==null&&closingMenu==null&&launchingTile==null&&returningTile==null;
+        }
+        private final Runnable focusedPreparation=new Runnable(){
+            @Override public void run(){
+                Tile tile=previewWanted;
+                if(!resumed||tile==null||tile.packageName==null||tile.retired)return;
+                if(tile.image==null||!canPrepareFocused()||previewWorkPending){handler.postDelayed(this,180);return;}
+                if(morphTextureSource==tile.image&&morphTexture!=null&&morphTexture.getWidth()>=1016)return;
+                Bitmap source=tile.image;int epoch=previewEpoch,kind=tile.artworkKind;
+                String name=tile.packageName,label=tile.label;
+                android.content.ComponentName component=tile.launchIntent==null?null:tile.launchIntent.getComponent();
+                if(component==null)return;
+                previewWorkPending=true;
+                maintenanceWorker.execute(()->{
+                    Tile artwork=null;
+                    try{
+                        android.app.ActivityManager manager=getSystemService(android.app.ActivityManager.class);
+                        android.app.ActivityManager.MemoryInfo memory=new android.app.ActivityManager.MemoryInfo();manager.getMemoryInfo(memory);
+                        if(!memory.lowMemory&&memory.availMem-memory.threshold>=64L*1024*1024)artwork=catalog.previewArtwork(name,label,component,kind);
+                    }catch(RuntimeException|android.content.pm.PackageManager.NameNotFoundException|OutOfMemoryError error){Log.w(TAG,"Preview source unavailable",error);}
+                    Tile descriptor=artwork;
+                    handler.post(()->{
+                        if(descriptor==null||kind!=2&&descriptor.artwork==null){previewWorkPending=false;return;}
+                        if(epoch!=previewEpoch||tile.image!=source||!canPrepareFocused()){
+                            previewWorkPending=false;if(resumed)handler.postDelayed(this,350);return;
+                        }
+                        menuLabel(tile.label,"",POPUP_TITLE_SIZE,true,(int)MENU_HEADER,0f);
+                        Bitmap raw;
+                        try{
+                            raw=Bitmap.createBitmap(TILE_BITMAP_W*2,TILE_BITMAP_H*2,Bitmap.Config.ARGB_8888);
+                            Canvas c=new Canvas(raw);c.scale(2,2);c.drawColor(0xff34343d);
+                            if(kind==2)drawArtworkLabelFallback(c,raw,label);
+                            else drawArtworkDrawable(c,raw,descriptor.artwork,descriptor.banner,name);
+                        }catch(RuntimeException|OutOfMemoryError error){previewWorkPending=false;Log.w(TAG,"Preview raster unavailable",error);return;}
+                        int i=0;for(int y=1;y<5;y++)for(int x=1;x<9;x++)morphSamples[i++]=source.getPixel(source.getWidth()*x/9,source.getHeight()*y/5);
+                        int fill=ArtworkDetector.dominantFillColor(morphSamples,0xff202024);
+                        maintenanceWorker.execute(()->{
+                            Bitmap masked=null,result=null;
+                            try{
+                                masked=artworkMasker.mask(raw,false);result=Bitmap.createBitmap(masked.getWidth(),masked.getHeight(),Bitmap.Config.ARGB_8888);
+                                Canvas c=new Canvas(result);c.drawColor(fill);c.drawBitmap(masked,0,0,null);result.setHasAlpha(false);result.setHasMipMap(true);
+                            }catch(RuntimeException|OutOfMemoryError error){Log.w(TAG,"Preview texture unavailable",error);if(result!=null){result.recycle();result=null;}}
+                            finally{raw.recycle();if(masked!=null)masked.recycle();artworkMasker.clear();}
+                            Bitmap ready=result;
+                            handler.post(()->{
+                                previewWorkPending=false;
+                                if(ready==null||epoch!=previewEpoch||tile.image!=source||!canPrepareFocused()){
+                                    if(ready!=null)ready.recycle();if(resumed)handler.postDelayed(this,350);return;
+                                }
+                                ready.prepareToDraw();morphTexture=ready;morphTextureSource=source;morphFill=fill;morphBitmap=ready;
+                                morphShader=new BitmapShader(ready,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP);detailedPreviewBuilds++;
+                            });
+                        });
+                    });
+                });
+            }
+        };
         private BitmapShader morphShader;
         private int morphFill=0xff202024;
         private final android.graphics.PorterDuffColorFilter[] morphDarkFilters=new android.graphics.PorterDuffColorFilter[256];
@@ -3506,6 +3824,9 @@ public final class MainActivity extends Activity {
             }
             int fill=Float.floatToRawIntBits(morphFrame[7]);
             paint.reset();paint.setAntiAlias(true);paint.setColor(fill);
+            // The last opening frames are quantized to solid black already.
+            // Avoid sampling a large texture through an opaque black filter.
+            if(image!=null&&!image.hasAlpha()&&Math.round(255f*dark)==255){paint.setColor(Color.BLACK);drawMorphShape(c,radius,p,paint);return;}
             // HWUI has an analytic round-rect renderer. A changing full-screen
             // polygon otherwise tessellates and uploads a new mask every VSYNC.
             if(image==null)drawMorphShape(c,radius,p,paint);
@@ -3621,9 +3942,12 @@ public final class MainActivity extends Activity {
             }
             reflow(true,before);reflow(false,before);return true;
         }
+        @Override public boolean performClick(){super.performClick();return true;}
         @Override public boolean onTouchEvent(MotionEvent event){
+            boolean click=event.getAction()==MotionEvent.ACTION_UP&&holdingOK&&!longPressed;
             String before=focusSoundTarget();boolean handled=handleTouchEvent(event);
             if(event.getAction()==MotionEvent.ACTION_DOWN)playFocusChange(before);
+            if(click&&handled)performClick();
             return handled;
         }
         private boolean handleTouchEvent(MotionEvent event){

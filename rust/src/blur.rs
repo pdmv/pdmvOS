@@ -1,90 +1,130 @@
-//! Three-pass separable box blur with exact integer division shared across pixels.
+//! Three-pass separable box blur, preserving Q8 channel precision until final output.
 
-pub fn apply(pixels: &mut [i32], scratch: &mut [i32], width: usize, height: usize, radius: usize) {
-    if width == 0 || height == 0 {
-        return;
+// Exact unsigned division using a precomputed reciprocal and one correction.
+// ARMv7 devices without hardware division otherwise call a helper per channel.
+#[inline(always)]
+fn average(sum: u32, divisor: u32, reciprocal: u32) -> u32 {
+    let quotient = ((sum as u64 * reciprocal as u64) >> 32) as u32;
+    quotient + u32::from(sum - quotient * divisor >= divisor)
+}
+
+// For Q8 RGB sums and diameter <= 255, the upward-rounded reciprocal is
+// exact: sum * (diameter - 1) < 2^32. No per-channel correction is needed.
+#[inline(always)]
+fn divide<const BOUNDED: bool>(sum: u32, divisor: u32, reciprocal: u32) -> u32 {
+    if BOUNDED {
+        ((sum as u64 * reciprocal as u64) >> 32) as u32
+    } else {
+        average(sum, divisor, reciprocal)
     }
+}
+
+pub fn apply(
+    pixels: &mut [i32],
+    scratch: &mut [[u16; 3]],
+    width: usize,
+    height: usize,
+    radius: usize,
+) {
     let total = width.saturating_mul(height);
-    if pixels.len() < total || scratch.len() < total {
+    if width == 0 || height == 0 || pixels.len() < total || scratch.len() < total.saturating_mul(2)
+    {
         return;
     }
-    let diameter = radius * 2 + 1;
-    // Quotients are channel values. Fill one run per value and keep the table
-    // compact for the horizontal and vertical passes.
-    let mut divided = vec![0u8; 256 * diameter];
-    for (value, run) in divided.chunks_exact_mut(diameter).enumerate() {
-        run.fill(value as u8);
+    let Some(diameter) = radius.checked_mul(2).and_then(|v| v.checked_add(1)) else {
+        return;
+    };
+    if diameter > 65535 {
+        return;
     }
+    if radius == 0 {
+        for pixel in &mut pixels[..total] {
+            *pixel = (*pixel as u32 | 0xff000000) as i32;
+        }
+        return;
+    }
+    if diameter <= 255 {
+        apply_kernel::<true>(pixels, scratch, width, height, radius, diameter as u32);
+    } else {
+        apply_kernel::<false>(pixels, scratch, width, height, radius, diameter as u32);
+    }
+}
 
-    let w_i32 = width as isize;
-    let h_i32 = height as isize;
-    let r_i32 = radius as isize;
-
-    let mut columns = vec![[0_usize; 3]; width];
-    for _pass in 0..3 {
+fn apply_kernel<const BOUNDED: bool>(
+    pixels: &mut [i32],
+    scratch: &mut [[u16; 3]],
+    width: usize,
+    height: usize,
+    radius: usize,
+    divisor: u32,
+) {
+    let total = width * height;
+    let reciprocal = if BOUNDED {
+        (((1u64 << 32) + divisor as u64 - 1) / divisor as u64) as u32
+    } else {
+        ((1u64 << 32) / divisor as u64) as u32
+    };
+    let (working, horizontal) = scratch[..total * 2].split_at_mut(total);
+    // Each Q8 RGB triplet occupies six bytes. Keep all fractional light through
+    // six passes, then quantize once; both reusable buffers cost 12 bytes/pixel.
+    for (out, &pixel) in working.iter_mut().zip(&pixels[..total]) {
+        let p = pixel as u32;
+        *out = [
+            ((p >> 8) & 0xff00) as u16,
+            (p & 0xff00) as u16,
+            ((p & 255) << 8) as u16,
+        ];
+    }
+    let mut columns = vec![[0u32; 3]; width];
+    for _ in 0..3 {
         for y in 0..height {
-            let mut red: usize = 0;
-            let mut green: usize = 0;
-            let mut blue: usize = 0;
             let row = y * width;
-            for i in -r_i32..=r_i32 {
-                let clamped = i.max(0).min(w_i32 - 1) as usize;
-                let color = pixels[row + clamped] as u32;
-                red += ((color >> 16) & 255) as usize;
-                green += ((color >> 8) & 255) as usize;
-                blue += (color & 255) as usize;
+            let mut sums = [0u32; 3];
+            for i in -(radius as isize)..=radius as isize {
+                let p = working[row + i.clamp(0, width as isize - 1) as usize];
+                for c in 0..3 {
+                    sums[c] += p[c] as u32;
+                }
             }
             for x in 0..width {
-                scratch[row + x] = (0xff00_0000u32 as i32)
-                    | (i32::from(divided[red]) << 16)
-                    | (i32::from(divided[green]) << 8)
-                    | i32::from(divided[blue]);
-                let before_x = if x > radius { x - radius } else { 0 };
-                let next_x = if x + radius + 1 < width {
-                    x + radius + 1
-                } else {
-                    width - 1
-                };
-                let before = pixels[row + before_x] as u32;
-                let next = pixels[row + next_x] as u32;
-                red = (red as isize + ((next >> 16) & 255) as isize
-                    - ((before >> 16) & 255) as isize) as usize;
-                green = (green as isize + ((next >> 8) & 255) as isize
-                    - ((before >> 8) & 255) as isize) as usize;
-                blue = (blue as isize + (next & 255) as isize - (before & 255) as isize) as usize;
+                horizontal[row + x] =
+                    sums.map(|v| divide::<BOUNDED>(v, divisor, reciprocal) as u16);
+                let before = working[row + x.saturating_sub(radius)];
+                let next = working[row + (x + radius + 1).min(width - 1)];
+                for c in 0..3 {
+                    sums[c] = sums[c] - before[c] as u32 + next[c] as u32;
+                }
             }
         }
-        // Walk complete rows so both source rows and the output stay contiguous.
         columns.fill([0; 3]);
-        for i in -r_i32..=r_i32 {
-            let row = i.max(0).min(h_i32 - 1) as usize * width;
-            for (sum, &color) in columns.iter_mut().zip(&scratch[row..row + width]) {
-                sum[0] += ((color >> 16) & 255) as usize;
-                sum[1] += ((color >> 8) & 255) as usize;
-                sum[2] += (color & 255) as usize;
+        for i in -(radius as isize)..=radius as isize {
+            let row = i.clamp(0, height as isize - 1) as usize * width;
+            for (sum, &p) in columns.iter_mut().zip(&horizontal[row..row + width]) {
+                for c in 0..3 {
+                    sum[c] += p[c] as u32;
+                }
             }
         }
         for y in 0..height {
             let row = y * width;
             let before = y.saturating_sub(radius) * width;
             let next = (y + radius + 1).min(height - 1) * width;
-            let entering = &scratch[next..next + width];
-            let leaving = &scratch[before..before + width];
-            for (((pixel, sum), &add), &remove) in pixels[row..row + width]
-                .iter_mut()
-                .zip(&mut columns)
-                .zip(entering)
-                .zip(leaving)
-            {
-                *pixel = (0xff00_0000u32 as i32)
-                    | (i32::from(divided[sum[0]]) << 16)
-                    | (i32::from(divided[sum[1]]) << 8)
-                    | i32::from(divided[sum[2]]);
-                sum[0] = sum[0] + ((add >> 16) & 255) as usize - ((remove >> 16) & 255) as usize;
-                sum[1] = sum[1] + ((add >> 8) & 255) as usize - ((remove >> 8) & 255) as usize;
-                sum[2] = sum[2] + (add & 255) as usize - (remove & 255) as usize;
+            for x in 0..width {
+                let sum = &mut columns[x];
+                working[row + x] = (*sum).map(|v| divide::<BOUNDED>(v, divisor, reciprocal) as u16);
+                let remove = horizontal[before + x];
+                let add = horizontal[next + x];
+                for c in 0..3 {
+                    sum[c] = sum[c] - remove[c] as u32 + add[c] as u32;
+                }
             }
         }
+    }
+    for (out, &p) in pixels[..total].iter_mut().zip(working.iter()) {
+        let r = (p[0] as u32 + 128) >> 8;
+        let g = (p[1] as u32 + 128) >> 8;
+        let b = (p[2] as u32 + 128) >> 8;
+        *out = (0xff00_0000 | (r << 16) | (g << 8) | b) as i32;
     }
 }
 
@@ -120,66 +160,193 @@ mod tests {
     use super::*;
 
     fn reference(source: &[i32], w: usize, h: usize, r: usize) -> Vec<i32> {
-        let mut a = source.to_vec();
-        let mut b = vec![0i32; a.len()];
-        let d = (2 * r + 1) as i32;
-        let r_i = r as isize;
-        let w_i = w as isize;
-        let h_i = h as isize;
-        for _pass in 0..3 {
+        let mut a: Vec<[f64; 3]> = source
+            .iter()
+            .map(|&p| {
+                let p = p as u32;
+                [
+                    ((p >> 16) & 255) as f64,
+                    ((p >> 8) & 255) as f64,
+                    (p & 255) as f64,
+                ]
+            })
+            .collect();
+        let mut b = vec![[0.; 3]; a.len()];
+        let d = (2 * r + 1) as f64;
+        for _ in 0..3 {
             for y in 0..h {
                 for x in 0..w {
-                    let (mut red, mut green, mut blue) = (0i32, 0i32, 0i32);
-                    for i in -r_i..=r_i {
-                        let cx = (x as isize + i).max(0).min(w_i - 1) as usize;
-                        let c = a[y * w + cx] as u32;
-                        red += ((c >> 16) & 255) as i32;
-                        green += ((c >> 8) & 255) as i32;
-                        blue += (c & 255) as i32;
+                    let mut sum = [0.; 3];
+                    for i in -(r as isize)..=r as isize {
+                        let p = a[y * w + (x as isize + i).clamp(0, w as isize - 1) as usize];
+                        for c in 0..3 {
+                            sum[c] += p[c];
+                        }
                     }
-                    b[y * w + x] = (0xff00_0000u32 as i32)
-                        | ((red / d) << 16)
-                        | ((green / d) << 8)
-                        | (blue / d);
+                    b[y * w + x] = sum.map(|v| v / d);
                 }
             }
             for y in 0..h {
                 for x in 0..w {
-                    let (mut red, mut green, mut blue) = (0i32, 0i32, 0i32);
-                    for i in -r_i..=r_i {
-                        let cy = (y as isize + i).max(0).min(h_i - 1) as usize;
-                        let c = b[cy * w + x] as u32;
-                        red += ((c >> 16) & 255) as i32;
-                        green += ((c >> 8) & 255) as i32;
-                        blue += (c & 255) as i32;
+                    let mut sum = [0.; 3];
+                    for i in -(r as isize)..=r as isize {
+                        let p = b[(y as isize + i).clamp(0, h as isize - 1) as usize * w + x];
+                        for c in 0..3 {
+                            sum[c] += p[c];
+                        }
                     }
-                    a[y * w + x] = (0xff00_0000u32 as i32)
-                        | ((red / d) << 16)
-                        | ((green / d) << 8)
-                        | (blue / d);
+                    a[y * w + x] = sum.map(|v| v / d);
                 }
             }
         }
-        a
+        a.iter()
+            .map(|p| {
+                (0xff00_0000
+                    | ((p[0].round() as u32) << 16)
+                    | ((p[1].round() as u32) << 8)
+                    | p[2].round() as u32) as i32
+            })
+            .collect()
     }
 
     #[test]
-    fn exact_blur_pixels() {
+    fn bounded_division_matches_exact_quotients() {
+        for divisor in [3, 7, 11, 13, 25] {
+            let reciprocal = (((1u64 << 32) + divisor as u64 - 1) / divisor as u64) as u32;
+            for sum in 0..=65280 * divisor {
+                assert_eq!(divide::<true>(sum, divisor, reciprocal), sum / divisor);
+            }
+        }
+        let mut state = 64u32;
+        for divisor in 2..=255 {
+            let reciprocal = (((1u64 << 32) + divisor as u64 - 1) / divisor as u64) as u32;
+            let maximum = 65280 * divisor;
+            for sum in [
+                0,
+                1,
+                divisor - 1,
+                divisor,
+                divisor + 1,
+                maximum - 1,
+                maximum,
+            ] {
+                assert_eq!(divide::<true>(sum, divisor, reciprocal), sum / divisor);
+            }
+            for _ in 0..1000 {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                let sum = state % (maximum + 1);
+                assert_eq!(divide::<true>(sum, divisor, reciprocal), sum / divisor);
+            }
+        }
+    }
+
+    #[test]
+    fn optimized_kernel_is_pixel_identical() {
+        let mut state = 64u32;
+        for w in [1, 7, 32] {
+            for h in [1, 3, 19] {
+                for radius in [1, 3, 5, 6, 12, 31, 127, 128] {
+                    let mut original = vec![0i32; w * h];
+                    for pixel in &mut original {
+                        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                        *pixel = state as i32;
+                    }
+                    let mut expected = original.clone();
+                    apply_kernel::<false>(
+                        &mut expected,
+                        &mut vec![[0; 3]; w * h * 2],
+                        w,
+                        h,
+                        radius,
+                        (radius * 2 + 1) as u32,
+                    );
+                    apply(&mut original, &mut vec![[0; 3]; w * h * 2], w, h, radius);
+                    assert_eq!(original, expected, "pixel drift at {w}x{h} radius {radius}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reciprocal_division_is_exact() {
+        let mut state = 64u32;
+        for divisor in [2, 3, 5, 7, 11, 13, 25, 255, 65535] {
+            let reciprocal = ((1u64 << 32) / divisor as u64) as u32;
+            for value in [
+                0,
+                1,
+                divisor - 1,
+                divisor,
+                divisor + 1,
+                u32::MAX - 1,
+                u32::MAX,
+            ] {
+                assert_eq!(average(value, divisor, reciprocal), value / divisor);
+            }
+            for _ in 0..10000 {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                assert_eq!(average(state, divisor, reciprocal), state / divisor);
+            }
+        }
+    }
+
+    #[test]
+    fn blur_matches_high_precision_reference() {
         let mut seed: u64 = 64;
         for w in [1, 2, 7, 32, 65] {
             for h in [1, 3, 19] {
                 for r in [0, 1, 3, 6, 12] {
-                    let mut a = vec![0i32; w * h];
-                    for slot in a.iter_mut() {
+                    let mut pixels = vec![0i32; w * h];
+                    for p in &mut pixels {
                         seed = seed.wrapping_mul(25214903917).wrapping_add(11) & ((1u64 << 48) - 1);
-                        *slot = (seed >> 16) as i32;
+                        *p = (seed >> 16) as i32;
                     }
-                    let expected = reference(&a, w, h, r);
-                    let mut scratch = vec![0i32; a.len()];
-                    apply(&mut a, &mut scratch, w, h, r);
-                    assert_eq!(a, expected, "blur mismatch {}x{} r={}", w, h, r);
+                    let expected = reference(&pixels, w, h, r);
+                    apply(&mut pixels, &mut vec![[0; 3]; w * h * 2], w, h, r);
+                    for (&a, &b) in pixels.iter().zip(&expected) {
+                        assert_eq!((a as u32) >> 24, 255);
+                        for shift in [0, 8, 16] {
+                            let error = (((a as u32 >> shift) & 255) as i32
+                                - ((b as u32 >> shift) & 255) as i32)
+                                .abs();
+                            assert!(error <= 1, "precision mismatch {w}x{h} r={r}: {error}");
+                        }
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn flat_colours_stay_exact() {
+        for colour in [0xff000000u32, 0xff010203, 0xff7f8081, 0xffffffff] {
+            let mut pixels = vec![colour as i32; 64 * 32];
+            apply(&mut pixels, &mut vec![[0; 3]; 64 * 32 * 2], 64, 32, 6);
+            assert!(pixels.iter().all(|&p| p == colour as i32));
+        }
+    }
+
+    #[test]
+    fn slow_ramp_does_not_accumulate_dark_bias() {
+        let w = 512;
+        let h = 16;
+        let mut pixels: Vec<i32> = (0..w * h)
+            .map(|i| {
+                let c = 80 + (i % w) / 16;
+                (0xff000000u32 | ((c as u32) << 16) | ((c as u32) << 8) | c as u32) as i32
+            })
+            .collect();
+        let original = pixels.clone();
+        apply(&mut pixels, &mut vec![[0; 3]; w * h * 2], w, h, 5);
+        let mut bias = 0i64;
+        let mut count = 0;
+        for y in 0..h {
+            for x in 64..448 {
+                bias += ((pixels[y * w + x] as u32 & 255) as i64)
+                    - ((original[y * w + x] as u32 & 255) as i64);
+                count += 1;
+            }
+        }
+        assert!((bias as f64 / count as f64).abs() < 0.05);
     }
 }

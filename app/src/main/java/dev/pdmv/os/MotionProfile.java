@@ -15,13 +15,16 @@ public final class MotionProfile {
     }
     /** Inertial lean opposes actual travel speed, not the requested DPAD direction. */
     public static float reorderTilt(float vx,float vy,boolean selected){
+        if(vx==0f&&vy==0f)return 0f;
         return NativeCore.motionReorderTilt(vx,vy,selected);
     }
     /** Smooth bounded strain from kinetic energy; zero speed means no deformation. */
     public static float strain(float velocity,float referenceSpeed,float maximum){
+        if(velocity==0f)return 0f;
         return NativeCore.motionStrain(velocity,referenceSpeed,maximum);
     }
     public static float stepExponential(float value,float target,float dt,float tau,float epsilon){
+        if(value==target)return target;
         return NativeCore.motionStepExponential(value,target,dt,tau,epsilon);
     }
     public static void clockCharTransition(float progress,int slot,int totalSlots,float travelY,float[] out7){
@@ -41,6 +44,27 @@ public final class MotionProfile {
                 dock,edgeStretched,canvasLeft,canvasTop,canvasScale,
                 edgeX,edgeY,edgeAnchorX,edgeAnchorY,vx,vy,scrollStrain,
                 offsetX,offsetY,drawerVal,hiddenForMorph,out8);
+    }
+
+    /** Per-node memoization: settled tiles keep their exact native pose during other animations. */
+    static final class TileTransform {
+        final float[] values=new float[8];
+        private final float[] inputs=new float[18],previous=new float[18];
+        private int flags=-1;
+        void resolve(float x,float y,float scaleVal,float pushed,float presenceVal,
+                boolean retired,boolean exiting,boolean selected,boolean traveling,boolean dock,boolean edgeStretched,
+                float canvasLeft,float canvasTop,float canvasScale,float edgeX,float edgeY,float anchorX,float anchorY,
+                float vx,float vy,float scrollStrain,float offsetX,float offsetY,float drawerVal,boolean hidden){
+            inputs[0]=x;inputs[1]=y;inputs[2]=scaleVal;inputs[3]=pushed;inputs[4]=presenceVal;
+            inputs[5]=canvasLeft;inputs[6]=canvasTop;inputs[7]=canvasScale;
+            inputs[8]=edgeX;inputs[9]=edgeY;inputs[10]=anchorX;inputs[11]=anchorY;
+            inputs[12]=vx;inputs[13]=vy;inputs[14]=scrollStrain;inputs[15]=offsetX;inputs[16]=offsetY;inputs[17]=drawerVal;
+            int next=(retired?1:0)|(exiting?2:0)|(selected?4:0)|(traveling?8:0)|(dock?16:0)|(edgeStretched?32:0)|(hidden?64:0);
+            if(flags==next&&java.util.Arrays.equals(inputs,previous))return;
+            resolveTileTransform(x,y,scaleVal,pushed,presenceVal,retired,exiting,selected,traveling,dock,edgeStretched,
+                canvasLeft,canvasTop,canvasScale,edgeX,edgeY,anchorX,anchorY,vx,vy,scrollStrain,offsetX,offsetY,drawerVal,hidden,values);
+            System.arraycopy(inputs,0,previous,0,inputs.length);flags=next;
+        }
     }
 
     // Focus: prompt response with a restrained elastic settle.

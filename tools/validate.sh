@@ -7,14 +7,15 @@ python3 tests/check_wallpaper_tool.py
 python3 tests/check_commands.py
 python3 tests/check_release_assets.py
 python3 tests/check_bootstrap.py
+python3 tests/check_candidate.py
 bash -n pdmvos
 export PATH="/opt/homebrew/opt/rustup/bin:/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home/bin:$HOME/.cargo/bin:$PATH"
 cargo test --manifest-path rust/Cargo.toml --quiet
 cargo build --release --manifest-path rust/Cargo.toml --quiet
 OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
 javac -d "$OUT" \
-  app/src/main/java/dev/pdmv/os/{NativeCore,PixelBlur,DrawerFlow,SlotLayout,DisplayPolicy,UiGeometry,SpringValue,MotionProfile,FocusMotion,FocusDepth,ArtworkLayout,ArtworkDetector,SurfaceMorph,ArtworkTransform,HomeReturnMotion,ElasticBoundary,WifiFeedback,MenuMotion,ReturnSoundGate}.java \
-  tests/{CheckPixelBlur,CheckDrawerFlow,CheckSlotLayout,CheckDisplayPolicy,CheckGeometry,CheckMotion,CheckFocusDepth,CheckFocusMotion,CheckArtworkLayout,CheckArtworkDetector,CheckDrawerMotion,CheckSurfaceMorph,CheckArtworkTransform,CheckHomeReturnMotion,CheckElasticBoundary,CheckWifiFeedback,CheckMenuMotion,CheckReturnSoundGate}.java
+  app/src/main/java/dev/pdmv/os/{NativeCore,PixelBlur,DrawerFlow,SlotLayout,DisplayPolicy,UiGeometry,SpringValue,MotionProfile,FocusMotion,FocusDepth,ArtworkLayout,ArtworkDetector,SurfaceMorph,ArtworkTransform,HomeReturnMotion,ElasticBoundary,WifiFeedback,MenuMotion,ReturnSoundGate,MediaDevicePolicy,MediaPlaybackPolicy}.java \
+  tests/{CheckPixelBlur,CheckDrawerFlow,CheckSlotLayout,CheckDisplayPolicy,CheckGeometry,CheckMotion,CheckFocusDepth,CheckFocusMotion,CheckArtworkLayout,CheckArtworkDetector,CheckDrawerMotion,CheckSurfaceMorph,CheckArtworkTransform,CheckHomeReturnMotion,CheckElasticBoundary,CheckWifiFeedback,CheckMenuMotion,CheckReturnSoundGate,CheckMediaDevicePolicy,CheckMediaPlayback}.java
 java -Djava.library.path=rust/target/release -cp "$OUT" dev.pdmv.os.CheckPixelBlur
 java -Djava.library.path=rust/target/release -cp "$OUT" dev.pdmv.os.CheckDrawerFlow
 java -Djava.library.path=rust/target/release -cp "$OUT" dev.pdmv.os.CheckSlotLayout
@@ -33,6 +34,7 @@ java -Djava.library.path=rust/target/release -cp "$OUT" dev.pdmv.os.CheckElastic
 java -Djava.library.path=rust/target/release -cp "$OUT" dev.pdmv.os.CheckWifiFeedback
 java -Djava.library.path=rust/target/release -cp "$OUT" dev.pdmv.os.CheckMenuMotion
 java -Djava.library.path=rust/target/release -cp "$OUT" dev.pdmv.os.CheckReturnSoundGate
+java -cp "$OUT" dev.pdmv.os.CheckMediaPlayback
 if grep -R --include='*.java' -n 'disable-user\|pm uninstall\|pm clear' app/src/main/java; then
     echo 'Review dangerous package modifications above.' >&2;exit 1
 fi
@@ -64,8 +66,9 @@ assert 'getWindow().getInsetsController()' not in s, 'Decor must exist before ob
 assert 'ArtworkLayout.fit(' in s, 'Aspect-preserving banner layout missing'
 assert 'ArtworkDetector.hasDetail(' in s, 'Flat banner fallback missing'
 assert 'tile.shader.setLocalMatrix' not in s, 'Regression: vendor-specific shader matrix returned'
-assert 'ArtworkTransform.sourceRadius(' in s, 'Image corners must share a transform with source texture'
-assert 'maskArtwork(bitmap)' in s and 'drawSquircle(c,0f,0f,TILE_BITMAP_W,TILE_BITMAP_H,sourceRadius,paint)' in s, 'Missing cached antialiased texture preparation'
+masker=Path('app/src/main/java/dev/pdmv/os/ArtworkMasker.java').read_text()
+assert 'ArtworkTransform.sourceRadius(' in masker, 'Image corners must share a transform with source texture'
+assert 'maskArtwork(source)' in s and 'ArtworkTransform.smoothCorners(' in masker and 'Math.round(radius),3.05f' in masker, 'Missing cached antialiased texture preparation'
 assert 'c.drawBitmap(tile.image,null,bounds,paint)' in s, 'Tile rendering must use the prepared texture' 
 assert 'if(!moveMode)' in s, 'Modal menu must preserve background focus visual'
 assert '!motionWasActive' in s and 'Math.min(elapsed,.25f)' in s, 'Real elapsed animation time missing'
@@ -108,3 +111,5 @@ from pathlib import Path
 for source, target in [("LICENSE", "MIT.txt"), ("NOTICE.md", "NOTICE.txt"), ("ASSETS_LICENSE.md", "ASSETS_LICENSE.txt")]:
     assert Path(source).read_bytes() == (Path("app/src/main/assets/licenses") / target).read_bytes(), source
 PY
+
+java -cp "$OUT" dev.pdmv.os.CheckMediaDevicePolicy

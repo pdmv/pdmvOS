@@ -1,0 +1,35 @@
+import groovy.json.JsonOutput
+import java.security.MessageDigest
+
+def versions = new Properties()
+file('../../gradle/media3.properties').withInputStream { versions.load(it) }
+configurations {
+    media {
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+            attribute(Attribute.of('org.gradle.jvm.environment', String), 'android')
+        }
+    }
+    dexer
+}
+dependencies {
+    media "androidx.media3:media3-exoplayer:${versions.version}"
+    media "androidx.media3:media3-exoplayer-hls:${versions.version}"
+    dexer "com.android.tools:r8:${versions.r8}"
+}
+dependencyLocking { lockAllConfigurations() }
+tasks.register('exportMedia') {
+    doLast {
+        def output = file('../../.local/media3/artifacts')
+        output.mkdirs()
+        def records = (configurations.media.resolvedConfiguration.resolvedArtifacts + configurations.dexer.resolvedConfiguration.resolvedArtifacts).sort { it.moduleVersion.id.toString() }.collect { artifact ->
+            def id = artifact.moduleVersion.id
+            def name = "${id.group}-${artifact.file.name}"
+            copy { from artifact.file; into output; rename { name } }
+            [coordinate: id.toString(), file: name, type: id.group == 'com.android.tools' ? 'tool' : artifact.extension,
+             sha256: MessageDigest.getInstance('SHA-256').digest(artifact.file.bytes).encodeHex().toString()]
+        }
+        file('../../.local/media3/resolved.json').text = JsonOutput.prettyPrint(JsonOutput.toJson(records)) + '\n'
+        println "Exported ${records.size()} media dependencies"
+    }
+}

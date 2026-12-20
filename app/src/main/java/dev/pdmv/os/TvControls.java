@@ -33,13 +33,22 @@ final class TvControls {
     private static final int OPEN=1,WEP=2,PSK=4,EAP=8,SAE=16,OWE=32,OTHER=64;
     final ArrayList<TvInputInfo> inputs=new ArrayList<>();
     TvControls(Context context){this.context=context;refresh();}
-    void refresh(){
+    record Snapshot(NetworkInfo network,int radio,WifiInfo info){}
+    Snapshot readState(){
         try{
             WifiManager wm=wifiManager();
             ConnectivityManager cm=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
             NetworkInfo ni=cm==null?null:cm.getNetworkInfo(ConnectivityManager.TYPE_WIFI);
-            if(wm==null)return;
+            if(wm==null)return null;
             int radio=wm.getWifiState();
+            return new Snapshot(ni,radio,radio==WifiManager.WIFI_STATE_DISABLED?null:wm.getConnectionInfo());
+        }catch(RuntimeException ignored){return null;}
+    }
+    void refresh(){applyState(readState());}
+    void applyState(Snapshot snapshot){
+        if(snapshot==null)return;
+        try{
+            NetworkInfo ni=snapshot.network();int radio=snapshot.radio();
             long now=SystemClock.elapsedRealtime();
             if(radio==WifiManager.WIFI_STATE_ENABLED)wifi=ni!=null&&ni.isConnected()?2:1;
             else if(radio==WifiManager.WIFI_STATE_DISABLED)wifi=0;
@@ -48,7 +57,7 @@ final class TvControls {
                 wifiToggleTarget=-1;
             }
             wifiTogglePending=wifiToggleTarget>=0;
-            WifiInfo info=wifi==0?null:wm.getConnectionInfo();
+            WifiInfo info=wifi==0?null:snapshot.info();
             connectedWifiSignal=wifi==2&&info!=null?signalLevel(info.getRssi()):0;
             int id=info==null?-1:info.getNetworkId();
             int previousId=connectedWifiId;
@@ -82,7 +91,8 @@ final class TvControls {
                 String name=wifiName(config.SSID);
                 if(config.networkId>=0&&!name.isEmpty())saved.add(new SavedWifi(config.networkId,name));
             }
-        }catch(RuntimeException ignored){/* Some Android versions restrict access to saved networks. */}
+        }catch(SecurityException denied){/* Runtime location permission can be revoked at any time. */}
+        catch(RuntimeException ignored){/* Some Android versions restrict access to saved networks. */}
         saved.sort(java.util.Comparator.comparing(SavedWifi::name,String.CASE_INSENSITIVE_ORDER));
         return saved;
     }
@@ -128,7 +138,8 @@ final class TvControls {
                 }
                 result.add(new NearbyWifi(name,kind,id,id>=0&&id==connectedWifiId,signalLevel(scan.level)));
             }
-        }catch(RuntimeException ignored){/* Location permission or device policy can restrict scan results. */}
+        }catch(SecurityException denied){/* Location access may be revoked between refresh and scan. */}
+        catch(RuntimeException ignored){/* Device policy can restrict scan results. */}
         // Keep the active connection visible even when a scan omits its access point.
         if(wifi==2&&!connectedWifiName.isEmpty()&&result.stream().noneMatch(NearbyWifi::connected)){
             int index=-1;

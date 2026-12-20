@@ -1,6 +1,21 @@
 # Kiểm thử và tương thích
 
-## Thiết bị đã thử
+## Bản ứng viên 4.2.0
+
+Giao diện giữ nguyên; bản ứng viên được kiểm tra bằng unit/policy, toàn bộ Android Lint release và bài kiểm thử trực tiếp trên Sony BRAVIA 4K GB ATV3 / Android 9. Kết quả Mi Box bên dưới là dữ liệu lịch sử 3.1.2, không phải nghiệm thu 4.2.0 trên Mi Box hay mọi thiết bị.
+
+Các lần thử gần đây đã xác nhận 4K60 bằng fixture không bảo vệ, ảnh icon, nền kính, menu/toast, flush/seek/retry/Surface, phản chiếu Mac và cảm nhận đồng bộ tiếng/hình. Nguồn Mac có thể đổi giữa 4K và độ phân giải màn hình của Mac. Codec-output, FrameMetrics và timestamp AAudio không thay thế phép đo độ trễ đầu-cuối.
+
+### Giới hạn cần công bố
+
+- Safari AirPlay trực tiếp trên Mac báo kUnsupportedErr khi tạo phiên, trước khi URL tới trình phát. Không tính là đã hỗ trợ.
+- Chưa nghiệm thu đầy đủ iPhone/iPad, HEVC mirroring, HDR/Dolby Vision/Atmos, multichannel/bit-perfect, multiroom và nội dung có bảo vệ. HEVC frame probe không đồng nghĩa mọi profile HEVC đã đạt.
+- Driver vẫn ghi nhận underrun âm thanh trong các đoạn mở/tắt/tua/chuyển nguồn. Người dùng xác nhận clip thử và YouTube qua phản chiếu đồng bộ, nhưng chưa có soak test nhiều giờ hoặc phép đo A/V bằng đồng hồ chung.
+- Thay đổi màn hình/HDMI được xử lý theo khả năng; chưa hot-plug vật lý nhiều model. Thiết bị HD/codec yếu không thể cho cùng số pixel/fps với thiết bị 4K.
+
+Xem [AirPlay](airplay-adaptive-2026-12-20.md), [toast AirPlay](airplay-toast-2026-12-20.md), [icon](icon-quality-2026-12-19.md) và [hiệu năng](performance-deep-2026-12-19.md). Kết quả hồi quy của gói ứng viên được lưu trong hồ sơ chuẩn bị phát hành; không đưa log riêng hoặc dữ liệu thiết bị vào gói phân phối.
+
+## Thiết bị đã thử trước đây
 
 | Thiết bị | Android | Các nhóm đã chạy |
 | --- | --- | --- |

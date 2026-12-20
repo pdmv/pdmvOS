@@ -693,10 +693,12 @@ pub mod surface_morph {
         out[5] = radius;
         out[6] = dark;
         out[7] = f32::from_bits(fill_rgb);
-        out[8] = 2.0 + cx;
-        out[9] = 2.0 + crop;
-        out[10] = image_w - 2.0 - cx;
-        out[11] = image_h - 2.0 - crop;
+        let sx = image_w / 508.0;
+        let sy = image_h / 288.0;
+        out[8] = (2.0 + cx) * sx;
+        out[9] = (2.0 + crop) * sy;
+        out[10] = image_w - (2.0 + cx) * sx;
+        out[11] = image_h - (2.0 + crop) * sy;
     }
 }
 

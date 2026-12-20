@@ -3,9 +3,12 @@ def releaseKey = rootProject.file('.local/signing/pdmvos-release.p12')
 def releasePassword = rootProject.file('.local/signing/password')
 def releaseVersion = new Properties()
 rootProject.file('version.properties').withInputStream { releaseVersion.load(it) }
+def androidToolchain = new Properties()
+rootProject.file('gradle/android-toolchain.properties').withInputStream { androidToolchain.load(it) }
 android {
     namespace 'dev.pdmv.os'
-    compileSdk 35
+    compileSdk Integer.parseInt(androidToolchain.getProperty('compileSdk'))
+    buildToolsVersion androidToolchain.getProperty('buildTools')
     defaultConfig {
         applicationId 'dev.pdmv.os'
         minSdk 26
@@ -45,4 +48,13 @@ tasks.configureEach {
             }
         }
     }
+}
+
+// Keep the standard Gradle build aligned with the offline build's pinned graph.
+def mediaVersions = new Properties()
+rootProject.file('gradle/media3.properties').withInputStream { mediaVersions.load(it) }
+dependencies {
+    implementation "androidx.exifinterface:exifinterface:${mediaVersions.exif}"
+    implementation "androidx.media3:media3-exoplayer:${mediaVersions.version}"
+    implementation "androidx.media3:media3-exoplayer-hls:${mediaVersions.version}"
 }

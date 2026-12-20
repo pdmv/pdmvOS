@@ -2,11 +2,12 @@
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
-pub use android::set_surface;
+pub use android::{set_surface,configure_decoders,audio_probe,take_codec_failure};
 mod avc;
 #[cfg(any(target_os = "android", test))]
 mod clock;
 mod hls;
+mod profile;
 mod video;
 
 use std::collections::VecDeque;
@@ -19,11 +20,14 @@ use tokio::sync::oneshot;
 use video::Video;
 
 struct Streams {
+    profile: profile::DisplayProfile,
     video: Video,
     hls: hls::Playback,
     audio: VecDeque<u8>,
     audio_active: bool,
     audio_generation: u64,
+    audio_revision: u64,
+    audio_rate: u32,
     audio_volume_db: f32,
     audio_gain: f32,
     #[cfg(target_os = "android")]
@@ -35,11 +39,14 @@ struct Streams {
 impl Default for Streams {
     fn default() -> Self {
         Self {
+            profile: profile::DisplayProfile::default(),
             video: Video::default(),
             hls: hls::Playback::default(),
             audio: VecDeque::new(),
             audio_active: false,
             audio_generation: 0,
+            audio_revision: 0,
+            audio_rate: 44100,
             audio_volume_db: 0.0,
             audio_gain: 1.0,
             #[cfg(target_os = "android")]
@@ -74,16 +81,19 @@ struct Output {
     streams: Arc<Mutex<Streams>>,
     audio_enabled: bool,
     hevc: bool,
+    profile: profile::DisplayProfile,
 }
 
 impl AudioHandler for Output {
     fn audio_init(&self, format: AudioFormat) -> Box<dyn AudioSession> {
         let enabled =
-            self.audio_enabled && format.sample_rate == 44100 && matches!(format.channels, 1 | 2);
+            self.audio_enabled && matches!(format.sample_rate, 8000 | 11025 | 12000 | 16000 | 22050 | 24000 | 32000 | 44100 | 48000 | 88200 | 96000 | 176400 | 192000) && matches!(format.channels, 1 | 2);
         let generation = enabled.then(|| {
             let mut streams = self.streams.lock().unwrap();
             streams.audio.clear();
             streams.audio_active = true;
+            streams.audio_rate = format.sample_rate;
+            streams.audio_revision = streams.audio_revision.wrapping_add(1);
             streams.audio_generation = streams.audio_generation.wrapping_add(1);
             #[cfg(target_os = "android")]
             streams.wake_audio();
@@ -92,6 +102,7 @@ impl AudioHandler for Output {
         Box::new(Pcm {
             streams: self.streams.clone(),
             channels: usize::from(format.channels),
+            rate: format.sample_rate,
             generation,
             converted: Vec::new(),
         })
@@ -130,6 +141,7 @@ impl AudioHandler for Output {
 struct Pcm {
     streams: Arc<Mutex<Streams>>,
     channels: usize,
+    rate: u32,
     generation: Option<u64>,
     converted: Vec<u8>,
 }
@@ -140,7 +152,7 @@ impl AudioSession for Pcm {
             return;
         };
         // 250 ms of stereo PCM. Bound latency if Android pauses its audio output.
-        const CAPACITY: usize = 44100;
+        let capacity = self.rate as usize / 4 * 4; // 250 ms, whole stereo frames.
         let gain = {
             let streams = self.streams.lock().unwrap();
             if streams.audio_generation != generation || !streams.rtp_audio_active() {
@@ -149,7 +161,7 @@ impl AudioSession for Pcm {
             32768.0 * streams.audio_gain
         };
         let frames = samples.chunks_exact(self.channels);
-        let keep = frames.len().min(CAPACITY / 4);
+        let keep = frames.len().min(capacity / 4);
         let pcm = |sample: f32| (sample * gain).clamp(-32768.0, 32767.0) as i16;
         self.converted.clear();
         for frame in frames.skip(samples.len() / self.channels - keep) {
@@ -159,9 +171,11 @@ impl AudioSession for Pcm {
         }
         let mut streams = self.streams.lock().unwrap();
         if streams.audio_generation == generation && streams.rtp_audio_active() {
-            let discard = (streams.audio.len() + self.converted.len()).saturating_sub(CAPACITY);
+            let discard = (streams.audio.len() + self.converted.len()).saturating_sub(capacity);
             streams.audio.drain(..discard);
             streams.audio.extend(&self.converted);
+            #[cfg(target_os = "android")]
+            streams.wake_audio();
         }
     }
 
@@ -172,6 +186,9 @@ impl AudioSession for Pcm {
         let mut streams = self.streams.lock().unwrap();
         if streams.audio_generation == generation {
             streams.audio.clear();
+            streams.audio_revision = streams.audio_revision.wrapping_add(1);
+            #[cfg(target_os = "android")]
+            streams.wake_audio();
         }
     }
 }
@@ -185,6 +202,8 @@ impl Drop for Pcm {
         if streams.audio_generation == generation {
             streams.audio_active = false;
             streams.audio.clear();
+            #[cfg(target_os = "android")]
+            streams.wake_audio();
         }
     }
 }
@@ -213,7 +232,7 @@ fn stop(service: Option<Service>) {
     }
 }
 
-pub fn global_start(mode: i32, name: String, mac: [u8; 6], hevc: bool) -> Option<Vec<u8>> {
+pub fn global_start(mode: i32, name: String, mac: [u8; 6], hevc: bool, display: [i32;3], low_latency: bool) -> Option<Vec<u8>> {
     #[cfg(target_os = "android")]
     install_diagnostics();
     let mut service = SERVICE.lock().unwrap();
@@ -224,11 +243,13 @@ pub fn global_start(mode: i32, name: String, mac: [u8; 6], hevc: bool) -> Option
         _ => return None,
     };
 
-    let streams = Arc::new(Mutex::new(Streams::default()));
+    let profile=profile::DisplayProfile::checked(display,low_latency);
+    let streams = Arc::new(Mutex::new(Streams {profile,..Streams::default()}));
     let output = Arc::new(Output {
         streams: streams.clone(),
         audio_enabled: mode != 1,
         hevc,
+        profile,
     });
     #[cfg(target_os = "android")]
     let playing = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -254,7 +275,6 @@ pub fn global_start(mode: i32, name: String, mac: [u8; 6], hevc: bool) -> Option
                     .port(0)
                     .max_clients(16)
                     .mode(protocol)
-                    .output_sample_rate(44100)
                     .output_max_channels(2);
                 // Android's DNS-SD service is the only publisher on the TV.
                 if cfg!(target_os = "android") {
@@ -405,6 +425,7 @@ pub fn global_hls_report(id: i32, position: i32, duration: i32, ready: i32, play
         let was_hls = streams.hls.owns_audio();
         streams.hls.report(id, position, duration, ready, playing);
         if was_hls != streams.hls.owns_audio() {
+            streams.audio_revision=streams.audio_revision.wrapping_add(1);
             streams.audio.clear();
             #[cfg(target_os = "android")]
             streams.wake_audio();
@@ -487,4 +508,40 @@ fn install_diagnostics() {
     INIT.call_once(|| {
         let _ = tracing::subscriber::set_global_default(Diagnostics);
     });
+}
+
+#[cfg(test)]
+mod pcm_tests {
+    use super::*;
+    fn pcm(rate:u32,channels:usize)->Pcm {
+        let streams=Streams { audio_rate:rate,audio_active:true,audio_generation:1,..Streams::default() };
+        Pcm { streams:Arc::new(Mutex::new(streams)),channels,rate,generation:Some(1),converted:Vec::new() }
+    }
+    #[test]
+    fn pcm_preserves_rate_stereo_alignment_and_mono() {
+        for rate in [11025,44100,48000,96000,192000] {
+            let mut output=pcm(rate,1);
+            output.audio_process(&vec![0.5;rate as usize]);
+            let state=output.streams.lock().unwrap();
+            assert_eq!(state.audio_rate,rate);assert_eq!(state.audio.len()%4,0);
+            assert!(state.audio.len()<=rate as usize);
+            let bytes:Vec<_>=state.audio.iter().copied().collect();
+            for f in bytes.chunks_exact(4){assert_eq!(&f[..2],&f[2..]);assert_eq!(i16::from_le_bytes([f[0],f[1]]),16384);}
+        }
+    }
+    #[test]
+    fn flush_invalidates_sink_without_invalidating_live_session() {
+        let mut output=pcm(48000,2);output.audio_process(&[0.5,0.5]);
+        let epoch=output.streams.lock().unwrap().audio_revision;
+        output.audio_flush();
+        {let state=output.streams.lock().unwrap();assert!(state.audio.is_empty());assert_ne!(state.audio_revision,epoch);assert_eq!(state.audio_generation,1);}
+        output.audio_process(&[0.25,0.25]);assert_eq!(output.streams.lock().unwrap().audio.len(),4);
+    }
+    #[test]
+    fn stale_audio_session_cannot_flush_replace_or_stop_current_audio() {
+        let mut output=pcm(44100,2);let state=output.streams.clone();
+        {let mut state=state.lock().unwrap();state.audio_generation=2;state.audio.extend([1,2,3,4]);}
+        output.audio_process(&[1.0,1.0]);output.audio_flush();drop(output);
+        let state=state.lock().unwrap();assert!(state.audio_active);assert_eq!(state.audio.iter().copied().collect::<Vec<_>>(),vec![1,2,3,4]);
+    }
 }

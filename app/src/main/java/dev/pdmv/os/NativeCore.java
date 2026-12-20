@@ -98,7 +98,10 @@ final class NativeCore {
     static native int slotLayoutOp(int op, int arg1, int arg2, int[] dock6, int[] gridBuf, int gridLen);
 
     // AirPlay Receiver native bindings
-    static native byte[] airplayStart(int mode, byte[] serverName, byte[] deviceId, int hevc);
+    static native byte[] airplayStart(int mode, byte[] serverName, byte[] deviceId, int hevc, int width, int height, int fps, int lowLatency);
+    static native void airplayConfigureDecoders(byte[] avc,byte[] hevc);
+    static native int airplayTakeCodecFailure();
+    static native void airplayAudioProbe(int rate,int[] result);
     static native void airplayStop();
     static native void airplayStatus(int[] result);
     static native byte[] airplayHlsUrl(int session);

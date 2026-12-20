@@ -46,7 +46,15 @@ final class AirPlayReceiver {
     private int requestedMode = MODE_OFF;
     private int currentMode = MODE_OFF;
     private String receiverName;
-    private Boolean hevcMirroring;
+    private final java.util.Map<String,String> hevcResults=new java.util.HashMap<>();
+    private final java.util.Set<String> hevcProbing=new java.util.HashSet<>();
+    private boolean pendingCodecUpgrade;
+    private boolean pendingDisplayChange;
+    private long codecProbeAfter;
+    private Context appContext;
+    private static String profileKey(AirPlayCapabilities p){return p.width+"x"+p.height+"@"+p.fps+":"+p.decoderName;}
+
+    private AirPlayCapabilities videoProfile;
     private Listener listener;
 
     private AirPlayReceiver() {}
@@ -61,10 +69,18 @@ final class AirPlayReceiver {
         if (currentMode == MODE_OFF) return;
         boolean wasHls = hls.active();
         NativeCore.airplayStatus(status);
+        if(NativeCore.airplayTakeCodecFailure()==2&&videoProfile!=null){
+            hevcResults.put(profileKey(videoProfile),"");
+            Log.w(TAG,"Live HEVC decoder failed; using AVC for subsequent connections");
+        }
         if (hls.update(status, currentMode == 1) && !wasHls) {
             NativeCore.airplaySetSurface(null);
         }
-        main.postDelayed(poll, status[0] == IDLE ? 150 : 32);
+        if(currentMode!=2&&status[0]==IDLE&&videoProfile!=null)probeHevc(appContext,videoProfile);
+        if((pendingCodecUpgrade||pendingDisplayChange)&&status[0]==IDLE){
+            pendingCodecUpgrade=false;pendingDisplayChange=false;disconnect(appContext);return;
+        }
+        main.postDelayed(poll, status[0] == IDLE ? 150 : 16);
         if (status[0] != lastStatus[0] || status[1] != lastStatus[1]
             || status[2] != lastStatus[2] || status[3] != lastStatus[3]) {
             System.arraycopy(status, 0, lastStatus, 0, lastStatus.length);
@@ -80,6 +96,7 @@ final class AirPlayReceiver {
 
     boolean start(Context context, int mode) {
         if (mode < MODE_ALL || mode > MODE_OFF) return false;
+        hls.configure(context);appContext=context.getApplicationContext();
         if (mode == requestedMode) return true;
         stop();
         if (mode == MODE_OFF) return true;
@@ -97,7 +114,13 @@ final class AirPlayReceiver {
         byte[] id = deviceId(context);
         String name = String.format(java.util.Locale.ROOT, "pdmvOS %02X%02X", id[4] & 255, id[5] & 255);
         try {
-            byte[] records = NativeCore.airplayStart(mode, name.getBytes(StandardCharsets.UTF_8), id, mode != 2 && supportsHevcMirroring() ? 1 : 0);
+            videoProfile=AirPlayCapabilities.inspect(context);
+            String hevc=hevcResults.get(profileKey(videoProfile));
+            NativeCore.airplayConfigureDecoders(videoProfile.decoderName==null?null:videoProfile.decoderName.getBytes(StandardCharsets.UTF_8),
+                hevc==null||hevc.isEmpty()?null:hevc.getBytes(StandardCharsets.UTF_8));
+            Log.i(TAG,"Receiver video profile "+videoProfile.width+"x"+videoProfile.height+"@"+videoProfile.fps+" lowLatency="+videoProfile.lowLatency);
+            byte[] records = NativeCore.airplayStart(mode, name.getBytes(StandardCharsets.UTF_8), id, mode != 2 && supportsHevcMirroring() ? 1 : 0,
+                videoProfile.width,videoProfile.height,videoProfile.fps,videoProfile.lowLatency?1:0);
             if (records != null) {
                 currentMode = mode;
                 receiverName = name;
@@ -117,6 +140,7 @@ final class AirPlayReceiver {
                     discovery.registerService(info, NsdManager.PROTOCOL_DNS_SD, registration);
                     registrations.add(registration);
                 }
+                codecProbeAfter=android.os.SystemClock.uptimeMillis()+2000;
                 main.post(poll);
                 return true;
             }
@@ -128,6 +152,7 @@ final class AirPlayReceiver {
     }
 
     void stop() {
+        pendingCodecUpgrade=false;pendingDisplayChange=false;
         pendingStart = null;
         requestedMode = MODE_OFF;
         main.removeCallbacks(poll);
@@ -197,32 +222,32 @@ final class AirPlayReceiver {
         NativeCore.airplaySetSurface(hls.active() ? null : surface);
     }
 
-    private boolean supportsHevcMirroring() {
-        if (hevcMirroring == null) {
-            try {
-                hevcMirroring = findHevcDecoder();
-            } catch (RuntimeException error) {
-                Log.w(TAG, "Could not query HEVC decoders", error);
-                hevcMirroring = false;
-            }
-        }
-        return hevcMirroring;
+    void displayChanged(Context context){
+        if(currentMode==MODE_OFF||videoProfile==null)return;
+        AirPlayCapabilities next=AirPlayCapabilities.inspect(context);
+        pendingDisplayChange=!profileKey(next).equals(profileKey(videoProfile))||next.lowLatency!=videoProfile.lowLatency;
+        // Renegotiate after the active session ends, rather than interrupting its source.
     }
 
-    private static boolean findHevcDecoder() {
-        // Legacy TV decoders can report HEVC support without reliable mirroring output.
-        if (android.os.Build.VERSION.SDK_INT < 29) return false;
-        for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
-            if (codec.isEncoder() || codec.getName().startsWith("OMX.google.")
-                || codec.getName().startsWith("c2.android.")) continue;
-            if (!codec.isHardwareAccelerated()) continue;
-            for (String type : codec.getSupportedTypes()) {
-                if (!type.equalsIgnoreCase("video/hevc")) continue;
-                MediaCodecInfo.VideoCapabilities caps = codec.getCapabilitiesForType(type).getVideoCapabilities();
-                if (caps != null && caps.areSizeAndRateSupported(1920, 1080, 60)) return true;
-            }
-        }
-        return false;
+    private boolean supportsHevcMirroring(){
+        String name=videoProfile==null?null:hevcResults.get(profileKey(videoProfile));
+        return name!=null&&!name.isEmpty();
+    }
+    private void probeHevc(Context context,AirPlayCapabilities profile){
+        if(android.os.SystemClock.uptimeMillis()<codecProbeAfter)return;
+        String key=profileKey(profile);
+        if(hevcResults.containsKey(key)||!hevcProbing.add(key))return;
+        Context app=context.getApplicationContext();
+        new Thread(()->{
+            String name=HevcDecoderProbe.find(app,profile);
+            main.post(()->{
+                hevcProbing.remove(key);hevcResults.put(key,name==null?"":name);
+                Log.i(TAG,"HEVC decoded probe "+key+": "+(name==null?"unavailable":name));
+                if(name!=null&&videoProfile!=null&&key.equals(profileKey(videoProfile))&&currentMode!=MODE_OFF&&currentMode!=2){
+                    pendingCodecUpgrade=true;
+                }
+            });
+        },"pdmvOS-codec-probe").start();
     }
 
     private static byte[] deviceId(Context context) {

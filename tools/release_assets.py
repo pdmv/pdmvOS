@@ -4,10 +4,41 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import tempfile
 import urllib.request
 
 DEFAULT_REPOSITORY = 'pdmv/pdmvOS'
+
+
+def apk_sdk_levels(badging):
+    minimum = re.search(r"^(?:sdkVersion|minSdkVersion):'([0-9]+)'$", badging, re.MULTILINE)
+    target = re.search(r"^targetSdkVersion:'([0-9]+)'$", badging, re.MULTILINE)
+    if not minimum or not target:
+        raise ValueError('APK thiếu thông tin min/target SDK')
+    levels = {'minSdk': int(minimum.group(1)), 'targetSdk': int(target.group(1))}
+    if not 0 < levels['minSdk'] <= levels['targetSdk']:
+        raise ValueError('Thông tin SDK của APK không hợp lệ')
+    return levels
+
+
+def elf_load_alignment(binary):
+    if binary[:6] != b'\x7fELF\x02\x01' or len(binary) < 64:
+        raise ValueError('Không phải ELF64 little-endian hợp lệ')
+    offset = struct.unpack_from('<Q', binary, 32)[0]
+    size, count = struct.unpack_from('<HH', binary, 54)
+    if size < 56 or count == 0 or offset + size * count > len(binary):
+        raise ValueError('Bảng program header không hợp lệ')
+    alignments = []
+    for index in range(count):
+        kind, _, file_offset, address, _, _, _, alignment = struct.unpack_from('<IIQQQQQQ', binary, offset + index * size)
+        if kind == 1:
+            if alignment < 16384 or file_offset % 16384 != address % 16384:
+                raise ValueError('LOAD segment chưa tương thích page 16 KB')
+            alignments.append(alignment)
+    if not alignments:
+        raise ValueError('ELF không có LOAD segment')
+    return min(alignments)
 
 
 def release_repository():

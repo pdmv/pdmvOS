@@ -170,6 +170,7 @@ impl Video {
 }
 
 impl VideoHandler for Output {
+    fn display_config(&self) -> (u32,u32,u32) { (self.profile.width,self.profile.height,self.profile.fps) }
     fn supports_hevc(&self) -> bool {
         self.hevc
     }
@@ -489,6 +490,7 @@ mod tests {
     #[test]
     fn rejected_payload_resumes_at_keyframe_with_fresh_decoder() {
         let output = Output {
+            profile: super::super::profile::DisplayProfile::default(),
             streams: Arc::new(Mutex::new(Streams::default())),
             audio_enabled: false,
             hevc: false,

@@ -134,7 +134,7 @@ unsafe fn get_byte_vec(env: JNIEnv, arr: jbyteArray) -> Vec<u8> {
 thread_local! {
     // Keep the common wallpaper workspace on the calling thread. Larger
     // requests get temporary storage so one unusual image cannot grow the cache.
-    static BLUR_SCRATCH: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
+    static BLUR_SCRATCH: std::cell::RefCell<Vec<[u16; 3]>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[no_mangle]
@@ -169,13 +169,13 @@ pub unsafe extern "system" fn Java_dev_pdmv_os_NativeCore_pixelBlurApply(
     if total <= 640 * 360 {
         BLUR_SCRATCH.with(|scratch| {
             let mut scratch = scratch.borrow_mut();
-            if scratch.len() < total {
-                scratch.resize(total, 0);
+            if scratch.len() < total * 2 {
+                scratch.resize(total * 2, [0; 3]);
             }
             crate::blur::apply(pixels_slice, &mut scratch, w, h, radius as usize);
         });
     } else {
-        crate::blur::apply(pixels_slice, &mut vec![0; total], w, h, radius as usize);
+        crate::blur::apply(pixels_slice, &mut vec![[0; 3]; total * 2], w, h, radius as usize);
     }
     rel_elems(env, pixels, pix_ptr, 0);
 }
@@ -1339,6 +1339,10 @@ pub unsafe extern "system" fn Java_dev_pdmv_os_NativeCore_airplayStart(
     server_name: jbyteArray,
     device_id: jbyteArray,
     hevc: jint,
+    width: jint,
+    height: jint,
+    fps: jint,
+    low_latency: jint,
 ) -> jbyteArray {
     let Ok(name) = String::from_utf8(get_byte_vec(env, server_name)) else {
         return core::ptr::null_mut();
@@ -1346,7 +1350,7 @@ pub unsafe extern "system" fn Java_dev_pdmv_os_NativeCore_airplayStart(
     let Ok(id) = get_byte_vec(env, device_id).try_into() else {
         return core::ptr::null_mut();
     };
-    airplay_bytes(env, crate::airplay::global_start(mode, name, id, hevc != 0))
+    airplay_bytes(env, crate::airplay::global_start(mode, name, id, hevc != 0, [width,height,fps], low_latency!=0))
 }
 
 #[no_mangle]
@@ -1395,3 +1399,20 @@ unsafe fn airplay_bytes(env: JNIEnv, bytes: Option<Vec<u8>>) -> jbyteArray {
     }
     arr
 }
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "system" fn Java_dev_pdmv_os_NativeCore_airplayConfigureDecoders(env: JNIEnv,_class:jclass,avc:jbyteArray,hevc:jbyteArray){
+    crate::airplay::configure_decoders(get_byte_vec(env,avc),get_byte_vec(env,hevc));
+}
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "system" fn Java_dev_pdmv_os_NativeCore_airplayAudioProbe(env: JNIEnv,_class:jclass,rate:jint,result:jintArray){
+    let values=crate::airplay::audio_probe(rate);
+    let count=get_int_vec(env,result).len().min(values.len());
+    let write:FnSetIntArrayRegion=vtable_fn(env,IDX_SET_INT_ARRAY_REGION);write(env,result,0,count as jsize,values.as_ptr());
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_pdmv_os_NativeCore_airplayTakeCodecFailure(_env:JNIEnv,_class:jclass)->jint{crate::airplay::take_codec_failure()}

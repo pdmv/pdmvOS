@@ -243,23 +243,25 @@ pub(crate) fn handle_info(
 
     // Video: advertise a display so the iPhone offers screen mirroring
     #[cfg(feature = "video")]
-    if conn.shared.video_handler.is_some() {
+    if let Some(handler) = conn.shared.video_handler.as_ref() {
+        let (width,height,fps)=handler.display_config();
+        let width=i64::from(width);let height=i64::from(height);let fps=i64::from(fps.max(1));
         let display = plist::Dictionary::from_iter([
             (
                 "width".to_string(),
-                plist::Value::Integer(config::MIRRORING_WIDTH.into()),
+                plist::Value::Integer(width.into()),
             ),
             (
                 "height".to_string(),
-                plist::Value::Integer(config::MIRRORING_HEIGHT.into()),
+                plist::Value::Integer(height.into()),
             ),
             (
                 "widthPixels".to_string(),
-                plist::Value::Integer(config::MIRRORING_WIDTH.into()),
+                plist::Value::Integer(width.into()),
             ),
             (
                 "heightPixels".to_string(),
-                plist::Value::Integer(config::MIRRORING_HEIGHT.into()),
+                plist::Value::Integer(height.into()),
             ),
             (
                 "uuid".to_string(),
@@ -267,11 +269,11 @@ pub(crate) fn handle_info(
             ),
             (
                 "maxFPS".to_string(),
-                plist::Value::Integer(config::MIRRORING_FPS.into()),
+                plist::Value::Integer(fps.into()),
             ),
             (
                 "refreshRate".to_string(),
-                plist::Value::Real(1.0 / config::MIRRORING_FPS as f64),
+                plist::Value::Real(1.0 / fps as f64),
             ),
             (
                 "features".to_string(),

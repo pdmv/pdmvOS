@@ -13,10 +13,11 @@ import android.view.WindowManager;
 
 /** HWUI records the scene once per VSYNC; RenderThread owns GPU submission.
  * Never lock a second buffer queue on the input/UI thread. Android's window
- * resolution is authoritative: a larger buffer cannot force 4K composition.
+ * resolution controls the HWUI canvas. A separate video SurfaceView may use
+ * the panel resolution independently; enlarging the UI canvas cannot do that.
  */
 abstract class NativeSurfaceView extends ViewGroup {
-    private final View scene, overlay;
+    private final View scene, decorations, overlay;
     private final ViewGroup backdrop;
     NativeSurfaceView(Activity activity) {
         super(activity);
@@ -24,6 +25,7 @@ abstract class NativeSurfaceView extends ViewGroup {
         setClipChildren(false);
         setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
         scene=new View(activity){@Override public boolean isOpaque(){return true;} @Override protected void onDraw(Canvas c){drawScene(c);}};
+        decorations=new View(activity){@Override protected void onDraw(Canvas c){int saved=c.save();c.translate(-getLeft(),-getTop());drawDecorations(c);c.restoreToCount(saved);}};
         overlay=new View(activity){@Override protected void onDraw(Canvas c){int saved=c.save();c.translate(-getLeft(),-getTop());drawOverlay(c);c.restoreToCount(saved);}};
         overlay.setTranslationZ(32f);
         backdrop=new ViewGroup(activity){
@@ -31,14 +33,14 @@ abstract class NativeSurfaceView extends ViewGroup {
             @Override protected void onMeasure(int w,int h){
                 setMeasuredDimension(MeasureSpec.getSize(w),MeasureSpec.getSize(h));
                 scene.measure(w,h);
-                for(int i=1;i<getChildCount();i++)measureNode(getChildAt(i));
+                for(int i=1;i<getChildCount();i++)if(getChildAt(i)!=decorations)measureNode(getChildAt(i));
             }
             @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
                 scene.layout(0,0,r-l,b-t);
-                for(int i=1;i<getChildCount();i++)layoutNode(getChildAt(i));
+                for(int i=1;i<getChildCount();i++)if(getChildAt(i)!=decorations)layoutNode(getChildAt(i));
             }
         };
-        backdrop.setClipChildren(false);backdrop.addView(scene);
+        backdrop.setClipChildren(false);backdrop.addView(scene);backdrop.addView(decorations,new LayoutParams(1,1));
         addView(backdrop);addView(overlay);
         configureDisplay();
     }
@@ -56,6 +58,7 @@ abstract class NativeSurfaceView extends ViewGroup {
     }
     @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
         backdrop.layout(0,0,r-l,b-t);
+        layoutDecorations();
         layoutOverlay();
     }
     private boolean scheduled;
@@ -72,11 +75,22 @@ abstract class NativeSurfaceView extends ViewGroup {
         // enable the backdrop hardware cache in this same VSYNC. That cache must
         // contain the exact endpoint, never the preceding fractional dock position.
         boolean sceneWasMoving=sceneMoving();
+        boolean decorationsWereMoving=decorationsMoving();
         advanceFrame(frameTimeNanos);
         // Child bounds become the damage region. Never invalidate the entire
         // window for a popup/press animation: old TV GPUs pay for every pixel.
         if(sceneWasMoving||sceneMoving())scene.invalidate();
+        boolean decorationBoundsChanged=layoutDecorations();
+        if(decorationsWereMoving||decorationsMoving()||decorationBoundsChanged)decorations.invalidate();
         if(layoutOverlay())overlay.invalidate();
+    }
+    private boolean layoutDecorations(){
+        Rect area=decorationsViewport();
+        if(area==null||area.isEmpty()){decorations.setVisibility(INVISIBLE);return false;}
+        boolean changed=decorations.getVisibility()!=VISIBLE||decorations.getLeft()!=area.left||decorations.getTop()!=area.top||decorations.getRight()!=area.right||decorations.getBottom()!=area.bottom;
+        decorations.setVisibility(VISIBLE);
+        if(changed)decorations.measure(MeasureSpec.makeMeasureSpec(area.width(),MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(area.height(),MeasureSpec.EXACTLY));
+        decorations.layout(area.left,area.top,area.right,area.bottom);return changed;
     }
     private boolean layoutOverlay(){
         Rect area=overlayViewport();
@@ -93,7 +107,7 @@ abstract class NativeSurfaceView extends ViewGroup {
         java.util.ArrayList<View> nodes=captureNodes;nodes.clear();
         for(int i=0;i<backdrop.getChildCount();i++){
             View child=backdrop.getChildAt(i);
-            if(child!=scene && child.getVisibility()==VISIBLE)nodes.add(child);
+            if(child!=scene && child!=decorations && child.getVisibility()==VISIBLE)nodes.add(child);
         }
         java.util.Collections.sort(nodes,NODE_Z);
         RectF bounds=captureBounds;
@@ -116,10 +130,10 @@ abstract class NativeSurfaceView extends ViewGroup {
     }
     final void removeSceneNode(View node){backdrop.removeView(node);}
     final void cacheStaticScene(boolean cache){
-        // Cache only wallpaper/glass. Tile transforms and focus never dirty this
-        // texture or require reparenting a View during input dispatch.
+        // The wallpaper already is a texture. Cache only the bounded glass node,
+        // avoiding a redundant full-window render target and its redraws on recoil.
         int layer=cache?View.LAYER_TYPE_HARDWARE:View.LAYER_TYPE_NONE;
-        if(scene.getLayerType()!=layer)scene.setLayerType(layer,null);
+        if(decorations.getLayerType()!=layer)decorations.setLayerType(layer,null);
     }
 
     private void scheduleFrame(){
@@ -129,11 +143,28 @@ abstract class NativeSurfaceView extends ViewGroup {
     }
     @Override public void invalidate(){if(scene!=null)scheduleFrame();}
     @Override public void postInvalidateOnAnimation(){scheduleFrame();}
-    @Override protected void onAttachedToWindow(){super.onAttachedToWindow();scheduleFrame();}
+    private final android.hardware.display.DisplayManager.DisplayListener displayChanges=new android.hardware.display.DisplayManager.DisplayListener(){
+        public void onDisplayAdded(int id){}
+        public void onDisplayRemoved(int id){}
+        public void onDisplayChanged(int id){
+            if(getDisplay()!=null&&id==getDisplay().getDisplayId()){
+                configureDisplay();AirPlayReceiver.getInstance().displayChanged(getContext());scheduleFrame();
+            }
+        }
+    };
+    @Override protected void onAttachedToWindow(){
+        super.onAttachedToWindow();
+        android.hardware.display.DisplayManager manager=getContext().getSystemService(android.hardware.display.DisplayManager.class);
+        if(manager!=null)manager.registerDisplayListener(displayChanges,new android.os.Handler(android.os.Looper.getMainLooper()));
+        scheduleFrame();
+    }
     @Override protected void onDetachedFromWindow(){
+        android.hardware.display.DisplayManager manager=getContext().getSystemService(android.hardware.display.DisplayManager.class);
+        if(manager!=null)manager.unregisterDisplayListener(displayChanges);
         Choreographer.getInstance().removeFrameCallback(tick);scheduled=false;super.onDetachedFromWindow();
     }
-    final void invalidateScene(){scene.invalidate();invalidate();}
+    final void invalidateScene(){scene.invalidate();decorations.invalidate();invalidate();}
+    final void invalidateDecorations(){decorations.invalidate();invalidate();}
     final void invalidateOverlay(){if(renderingActive&&overlay.getVisibility()==VISIBLE)overlay.invalidate();}
 
     final void configureDisplay() {
@@ -172,6 +203,9 @@ abstract class NativeSurfaceView extends ViewGroup {
     protected abstract void advanceFrame(long frameTimeNanos);
     protected abstract Rect overlayViewport();
     protected abstract boolean sceneMoving();
+    protected abstract boolean decorationsMoving();
+    protected abstract Rect decorationsViewport();
+    protected abstract void drawDecorations(Canvas canvas);
     protected abstract void drawScene(Canvas canvas);
     protected abstract void drawOverlay(Canvas canvas);
 }

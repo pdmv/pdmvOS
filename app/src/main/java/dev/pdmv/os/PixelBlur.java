@@ -1,6 +1,6 @@
 package dev.pdmv.os;
 
-/** Same three box passes, with exact integer division shared by all pixels. */
+/** Three box passes retaining fractional channel precision until the final 8-bit output. */
 final class PixelBlur {
     private PixelBlur(){}
     static void apply(int[] pixels,int width,int height,int radius){

@@ -34,6 +34,9 @@ pub struct VideoPacket {
 
 /// Factory for creating video sessions. Implement this to receive video data.
 pub trait VideoHandler: Send + Sync + 'static {
+    /// Physical receiver display limits: width, height, maximum frame rate.
+    fn display_config(&self) -> (u32,u32,u32) { (super::config::MIRRORING_WIDTH as u32,super::config::MIRRORING_HEIGHT as u32,super::config::MIRRORING_FPS as u32) }
+
     /// Whether the receiver can decode HEVC mirroring.
     fn supports_hevc(&self) -> bool { false }
 
