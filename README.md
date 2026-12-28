@@ -17,10 +17,11 @@ Launcher dùng remote cho Android TV và Google TV, với Dock sáu ô tùy ch�
 
 ## Điều khiển
 
-- **Ứng dụng:** Nhấn **Apps** để mở danh sách. Trên TV chuyển phím này cho launcher hệ thống, bật **pdmvOS · Nút Apps** trong **Cài đặt TV → Hỗ trợ tiếp cận**. Nhấn giữ **OK** trên ứng dụng để ghim, bỏ ghim hoặc sắp xếp.
+- **Ứng dụng:** Nhấn **Apps** để mở danh sách. Trên TV chuyển phím này cho launcher hệ thống, bật **pdmvOS · Nút Apps** trong **Cài đặt TV → Hỗ trợ tiếp cận**. Nhấn giữ **OK** trên ứng dụng để ghim, bỏ ghim, sắp xếp hoặc ẩn. Hiện lại ứng dụng trong **Cài đặt pdmvOS**.
 - **Đầu vào:** Nhấn **OK** để mở hoặc đóng danh sách, nhấn **Xuống** để vào danh sách. Chọn một đầu vào để mở hộp thoại xác nhận.
 - **Wi-Fi:** Nhấn để mở menu Wi-Fi, xem mạng lân cận và trạng thái kết nối. Nhấn giữ để mở cài đặt Wi-Fi của TV. Quyền truy cập và thao tác kết nối phụ thuộc phiên bản Android/firmware.
-- **Cài đặt:** Nhấn để mở cài đặt hệ thống. Nhấn giữ để kiểm tra và tải bản pdmvOS mới. Launcher xác minh APK trước khi chuyển sang màn hình xác nhận cài đặt của Android. Lần đầu, TV có thể yêu cầu cho phép pdmvOS cài ứng dụng từ nguồn này.
+- **Cài đặt:** Nhấn để mở cài đặt riêng của pdmvOS: âm thanh thao tác, giờ 12/24 và ứng dụng ẩn; có lối tắt tới cài đặt hệ thống. Nhấn giữ để kiểm tra và tải bản pdmvOS mới. Launcher xác minh APK trước khi chuyển sang màn hình xác nhận cài đặt của Android. Lần đầu, TV có thể yêu cầu cho phép pdmvOS cài ứng dụng từ nguồn này.
+
 
 ## Cài đặt
 

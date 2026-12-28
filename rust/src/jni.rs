@@ -1416,3 +1416,34 @@ pub unsafe extern "system" fn Java_dev_pdmv_os_NativeCore_airplayAudioProbe(env:
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_dev_pdmv_os_NativeCore_airplayTakeCodecFailure(_env:JNIEnv,_class:jclass)->jint{crate::airplay::take_codec_failure()}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_dev_pdmv_os_NativeCore_surfaceMotionPose(
+    env: JNIEnv, _class: jclass, kind: jint, progress: jfloat, velocity: jfloat, output: jfloatArray,
+) {
+    if output.is_null() {return;}
+    let get_len: FnGetArrayLength=vtable_fn(env,IDX_GET_ARRAY_LENGTH);
+    if get_len(env,output)<4 {return;}
+    let values=crate::motion::surface::pose(kind,progress,velocity);
+    let set_region: FnSetFloatArrayRegion=vtable_fn(env,IDX_SET_FLOAT_ARRAY_REGION);
+    set_region(env,output,0,4,values.as_ptr());
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_dev_pdmv_os_NativeCore_pixelBlurPopup(
+    env: JNIEnv, _class: jclass, source: jintArray, width: jint, height: jint, radius: jint,
+    output_width: jint, output_height: jint, output: jintArray,
+) -> jboolean {
+    if source.is_null()||output.is_null()||width<=0||height<=0||output_width<=0||output_height<=0
+        ||width>4096||height>4096||output_width>4096||output_height>4096||radius<0||radius>127 {return JNI_FALSE;}
+    let count=width as usize*height as usize;let output_count=output_width as usize*output_height as usize;
+    if count>1_048_576||output_count>1_048_576 {return JNI_FALSE;}
+    let get_len: FnGetArrayLength=vtable_fn(env,IDX_GET_ARRAY_LENGTH);
+    if (get_len(env,source) as usize)<count||(get_len(env,output) as usize)<output_count {return JNI_FALSE;}
+    let mut pixels=vec![0;count];let mut result=vec![0;output_count];
+    let get_region: FnGetIntArrayRegion=vtable_fn(env,IDX_GET_INT_ARRAY_REGION);
+    get_region(env,source,0,count as jsize,pixels.as_mut_ptr());
+    if !crate::blur::popup_resample(&mut pixels,width as usize,height as usize,radius as usize,output_width as usize,output_height as usize,&mut result) {return JNI_FALSE;}
+    let set_region: FnSetIntArrayRegion=vtable_fn(env,IDX_SET_INT_ARRAY_REGION);
+    set_region(env,output,0,output_count as jsize,result.as_ptr());JNI_TRUE
+}

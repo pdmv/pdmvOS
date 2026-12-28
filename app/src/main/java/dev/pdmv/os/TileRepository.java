@@ -13,6 +13,7 @@ import android.util.Log;
 /** Catalog, stable custom grid order, and persistent dock order. No package disabling. */
 final class TileRepository {
     private static final String TAG="pdmvOS.Catalog";
+    private static final String DEFAULT_DOCK="app:com.google.android.youtube.tv|app:com.apple.atve.androidtv.appletv|app:com.viettel.tv360.tv";
     private final Context context;
     private final SharedPreferences prefs;
     private Map<String,Long> packageRevisions=Collections.emptyMap();
@@ -147,7 +148,7 @@ final class TileRepository {
             else{
                 // A tile may have finished preparation while its scan was in flight.
                 boolean reload=tile.packageRevision!=entry.packageRevision||!tile.label.equals(entry.label);
-                if(reload){tile.image=null;tile.shader=null;tile.preparationAttempted=false;}
+                if(reload){tile.image=null;tile.smallIcon=null;tile.shader=null;tile.preparationAttempted=false;}
                 if(reload||!tile.preparationAttempted&&entry.artwork!=null){tile.artwork=entry.artwork;tile.banner=entry.banner;}
                 tile.label=entry.label;tile.packageName=entry.packageName;tile.packageRevision=entry.packageRevision;
                 tile.launchIntent=entry.launchIntent;
@@ -163,10 +164,10 @@ final class TileRepository {
             all.add(tile);
         }
         all.sort((a,b)->a.label.compareToIgnoreCase(b.label));
-        String defaults="app:com.google.android.youtube.tv|app:com.apple.atve.androidtv.appletv|app:com.viettel.tv360.tv";
+        String defaults=DEFAULT_DOCK;
         for(String id:prefs.getString("dock",defaults).split("\\|")){
             Tile tile=lookup(id);
-            if(tile!=null&&!tile.retired&&!dock.contains(tile)&&dock.size()<UiGeometry.COLUMNS)dock.add(tile);
+            if(tile!=null&&!tile.retired&&!hidden(tile)&&!dock.contains(tile)&&dock.size()<UiGeometry.COLUMNS)dock.add(tile);
         }
         for(int i=0;i<6;i++){
             Tile empty=previous.get("empty:"+i);all.add(empty==null?shortcut("empty:"+i,"Ghim ứng dụng"):empty);
@@ -201,7 +202,11 @@ final class TileRepository {
         for(int i=0;i<6;i++)dock.add(state.dock.get(i)==null?lookup("empty:"+i):state.dock.get(i));
         grid.clear();grid.addAll(state.grid);
         String dockOrder=join(dock),gridOrder=join(grid);
+        for(String id:prefs.getString("grid_order","").split("\\|")){
+            Tile item=lookup(id);if(item!=null&&!dock.contains(item)&&!grid.contains(item))gridOrder+=(gridOrder.isEmpty()?"":"|")+id;
+        }
         prefs.edit().putString("dock",dockOrder).putString("grid_order",gridOrder).apply();
+        refreshGrid();
         Log.i(TAG,"slots=6 dock="+dockOrder+" grid="+gridOrder);
     }
     boolean unpin(int slot){SlotLayout<Tile> s=layout();if(!s.unpin(slot))return false;apply(s);return true;}
@@ -218,10 +223,21 @@ final class TileRepository {
     }
     boolean moveDock(int a,int b){SlotLayout<Tile> s=layout();if(!s.moveDock(a,b))return false;apply(s);return true;}
     boolean moveGrid(int a,int b){SlotLayout<Tile> s=layout();if(!s.moveGrid(a,b))return false;apply(s);return true;}
+    boolean hidden(Tile tile){return prefs.getStringSet("hidden_apps",Collections.emptySet()).contains(tile.id);}
+    void setHidden(Tile tile,boolean hide){
+        Set<String> ids=new HashSet<>(prefs.getStringSet("hidden_apps",Collections.emptySet()));
+        if(hide)ids.add(tile.id);else ids.remove(tile.id);
+        prefs.edit().putStringSet("hidden_apps",ids).apply();
+        dock.clear();
+        for(String id:prefs.getString("dock",DEFAULT_DOCK).split("\\|")){
+            Tile item=lookup(id);if(item!=null&&!item.retired&&!hidden(item)&&dock.size()<6)dock.add(item);
+        }
+        fillEmptySlots();refreshGrid();
+    }
     private void refreshGrid(){
         grid.clear();
         HashMap<String,Tile> candidates=new HashMap<>();
-        for(Tile item:all)if(!item.isEmpty()&&!item.retired&&!dock.contains(item))candidates.put(item.id,item);
+        for(Tile item:all)if(!item.isEmpty()&&!item.retired&&!hidden(item)&&!dock.contains(item))candidates.put(item.id,item);
         for(String id:prefs.getString("grid_order","").split("\\|")){
             Tile item=candidates.remove(id);if(item!=null)grid.add(item);
         }

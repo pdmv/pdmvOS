@@ -56,8 +56,8 @@ pub fn clamp(value: f32, low: f32, high: f32) -> f32 {
 
 #[inline]
 pub fn popup_item_scale(focus: f32, press: f32) -> f32 {
-    let selected = clamp(focus, 0.0, 1.0);
-    1.0 - (0.12 * (1.0 - selected) + 0.07 * clamp(press, 0.0, 1.0) * selected) / 1.06
+    let selected = clamp(focus, -0.04, 1.04);
+    1.0 - (0.12 * (1.0 - selected) + 0.07 * clamp(press, -0.18, 1.12) * selected) / 1.06
 }
 
 #[inline]

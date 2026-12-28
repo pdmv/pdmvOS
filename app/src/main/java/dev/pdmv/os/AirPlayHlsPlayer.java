@@ -239,7 +239,16 @@ final class AirPlayHlsPlayer {
         else if(errorCode==PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)kind=MediaPlaybackPolicy.Failure.LIVE_WINDOW;
         long delay=MediaPlaybackPolicy.retryDelay(attempts);
         if(current()&&MediaPlaybackPolicy.retryable(kind,responseCode)&&delay>=0){
-            attempts++;resumePosition=kind==MediaPlaybackPolicy.Failure.LIVE_WINDOW?0:lastPosition;release();retrying=true;
+            // A sliding HLS window has no stable zero timestamp. Rejoin its default
+            // live position on the existing timeline instead of reopening at zero.
+            if(kind==MediaPlaybackPolicy.Failure.LIVE_WINDOW&&player!=null){
+                attempts++;player.seekToDefaultPosition();player.prepare();
+                buffering=true;bufferingSince=SystemClock.uptimeMillis();
+                state=AirPlayReceiver.CONNECTING;publish();report(lastPosition,lastDuration,2,false);
+                worker.removeCallbacks(timeout);worker.postDelayed(timeout,START_TIMEOUT_MS);
+                return;
+            }
+            attempts++;resumePosition=lastPosition;release();retrying=true;
             state=AirPlayReceiver.CONNECTING;publish();report(lastPosition,lastDuration,2,false);
             worker.postDelayed(retry,delay);Log.w("AirPlayReceiver","HTTP media retry "+attempts+" error="+errorCode+"/"+responseCode);
         }else fail("media error "+errorCode+"/"+responseCode);

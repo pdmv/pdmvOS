@@ -62,7 +62,10 @@ abstract class NativeSurfaceView extends ViewGroup {
         layoutOverlay();
     }
     private boolean scheduled;
+    private float displayRefreshHz=60f;
+    protected final float refreshRateHz(){return displayRefreshHz;}
     private boolean renderingActive=true;
+    protected final boolean isRenderingActive(){return renderingActive;}
     final void setRenderingActive(boolean active){
         renderingActive=active;
         if(active)scheduleFrame();
@@ -71,6 +74,7 @@ abstract class NativeSurfaceView extends ViewGroup {
     private final Choreographer.FrameCallback tick=this::renderFrame;
     private void renderFrame(long frameTimeNanos){
         scheduled=false;
+        if(!renderingActive||!isAttachedToWindow())return;
         // Include the settling frame: advanceFrame can make busy() false and
         // enable the backdrop hardware cache in this same VSYNC. That cache must
         // contain the exact endpoint, never the preceding fractional dock position.
@@ -171,6 +175,7 @@ abstract class NativeSurfaceView extends ViewGroup {
         try {
         Display display=getDisplay();
         if(display==null)display=((Activity)getContext()).getWindowManager().getDefaultDisplay();
+        displayRefreshHz=FrameTiming.validRate(display.getRefreshRate());
         Display.Mode selected=selectMode(display);
         Activity activity=(Activity)getContext();
         WindowManager.LayoutParams params=activity.getWindow().getAttributes();

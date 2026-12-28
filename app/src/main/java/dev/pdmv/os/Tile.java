@@ -18,13 +18,13 @@ final class Tile {
     Drawable artwork;
     boolean banner, uninstallable;
     int artworkKind;
-    volatile Bitmap image;
+    volatile Bitmap image,smallIcon;
     BitmapShader shader;
     volatile boolean preparationAttempted;
     void dispose(){
         // A recorded HWUI display list may still sample the previous texture.
         // Release ownership and let the renderer/GC retire it after that frame.
-        image=null;shader=null;preparationAttempted=false;
+        image=null;smallIcon=null;shader=null;preparationAttempted=false;
     }
     final SpringValue scale=new SpringValue(0f, MotionProfile.FOCUS_IN_K, MotionProfile.FOCUS_IN_D);
     final SpringValue labelAlpha=new SpringValue(0f, MotionProfile.LABEL_IN_K, MotionProfile.LABEL_IN_D);

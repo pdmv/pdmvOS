@@ -14,8 +14,11 @@ cargo test --manifest-path rust/Cargo.toml --quiet
 cargo build --release --manifest-path rust/Cargo.toml --quiet
 OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
 javac -d "$OUT" \
-  app/src/main/java/dev/pdmv/os/{NativeCore,PixelBlur,DrawerFlow,SlotLayout,DisplayPolicy,UiGeometry,SpringValue,MotionProfile,FocusMotion,FocusDepth,ArtworkLayout,ArtworkDetector,SurfaceMorph,ArtworkTransform,HomeReturnMotion,ElasticBoundary,WifiFeedback,MenuMotion,ReturnSoundGate,MediaDevicePolicy,MediaPlaybackPolicy}.java \
-  tests/{CheckPixelBlur,CheckDrawerFlow,CheckSlotLayout,CheckDisplayPolicy,CheckGeometry,CheckMotion,CheckFocusDepth,CheckFocusMotion,CheckArtworkLayout,CheckArtworkDetector,CheckDrawerMotion,CheckSurfaceMorph,CheckArtworkTransform,CheckHomeReturnMotion,CheckElasticBoundary,CheckWifiFeedback,CheckMenuMotion,CheckReturnSoundGate,CheckMediaDevicePolicy,CheckMediaPlayback}.java
+  app/src/main/java/dev/pdmv/os/{FrameTiming,NativeCore,SurfaceMotion,PixelBlur,DrawerFlow,SlotLayout,DisplayPolicy,UiGeometry,SpringValue,MotionProfile,FocusMotion,FocusDepth,ArtworkLayout,ArtworkDetector,SurfaceMorph,ArtworkTransform,HomeReturnMotion,ElasticBoundary,WifiFeedback,MenuMotion,ReturnSoundGate,MediaDevicePolicy,MediaPlaybackPolicy}.java \
+  tests/{CheckMotionStress,CheckFrameTiming,CheckPhysicalSurfaces,CheckPixelBlur,CheckDrawerFlow,CheckSlotLayout,CheckDisplayPolicy,CheckGeometry,CheckMotion,CheckFocusDepth,CheckFocusMotion,CheckArtworkLayout,CheckArtworkDetector,CheckDrawerMotion,CheckSurfaceMorph,CheckArtworkTransform,CheckHomeReturnMotion,CheckElasticBoundary,CheckWifiFeedback,CheckMenuMotion,CheckReturnSoundGate,CheckMediaDevicePolicy,CheckMediaPlayback}.java
+java -Djava.library.path=rust/target/release -cp "$OUT" dev.pdmv.os.CheckMotionStress
+java -Djava.library.path=rust/target/release -cp "$OUT" dev.pdmv.os.CheckFrameTiming
+java -Djava.library.path=rust/target/release -cp "$OUT" dev.pdmv.os.CheckPhysicalSurfaces
 java -Djava.library.path=rust/target/release -cp "$OUT" dev.pdmv.os.CheckPixelBlur
 java -Djava.library.path=rust/target/release -cp "$OUT" dev.pdmv.os.CheckDrawerFlow
 java -Djava.library.path=rust/target/release -cp "$OUT" dev.pdmv.os.CheckSlotLayout
@@ -71,7 +74,7 @@ assert 'ArtworkTransform.sourceRadius(' in masker, 'Image corners must share a t
 assert 'maskArtwork(source)' in s and 'ArtworkTransform.smoothCorners(' in masker and 'Math.round(radius),3.05f' in masker, 'Missing cached antialiased texture preparation'
 assert 'c.drawBitmap(tile.image,null,bounds,paint)' in s, 'Tile rendering must use the prepared texture' 
 assert 'if(!moveMode)' in s, 'Modal menu must preserve background focus visual'
-assert '!motionWasActive' in s and 'Math.min(elapsed,.25f)' in s, 'Real elapsed animation time missing'
+assert 'FrameTiming.stepSeconds(elapsed,motionWasActive&&lastFrame!=0L,refreshRateHz())' in s, 'Panel cadence or real elapsed animation time missing'
 assert 'drawHeader' in s and 'for(int i:new int[]{0,2,3})' in s, 'Grouped header controls missing'
 assert 'bluetoothPresence' not in s, 'Bluetooth button returned'
 assert 'listBlur.update(dt)' in s, 'Animated app-list blur missing'

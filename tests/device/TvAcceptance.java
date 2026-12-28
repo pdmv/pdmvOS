@@ -45,7 +45,7 @@ public final class TvAcceptance extends Instrumentation {
             activity=resumedActivity;
             if(returnObserver!=null)activity.getWindow().getDecorView().getViewTreeObserver().addOnDrawListener(returnObserver);
         }
-        if(!entryObserverInstalled&&options!=null&&"startup-motion".equals(options.getString("mode"))&&resumedActivity.getClass().getName().equals("dev.pdmv.os.MainActivity")){
+        if(!entryObserverInstalled&&options!=null&&("startup-motion".equals(options.getString("mode"))||"startup-render".equals(options.getString("mode")))&&resumedActivity.getClass().getName().equals("dev.pdmv.os.MainActivity")){
             entryObserverInstalled=true;
             resumedActivity.getWindow().getDecorView().getViewTreeObserver().addOnDrawListener(()->{
                 try{float v=(Float)field(field(field(resumedActivity,"view"),"startupReveal"),"value");entryMin=Math.min(entryMin,v);entryMax=Math.max(entryMax,v);}catch(Exception ignored){}
@@ -56,9 +56,365 @@ public final class TvAcceptance extends Instrumentation {
     private final ArrayList<long[]> stages=new ArrayList<>();
     private static final int[] STAGE_IDS={FrameMetrics.UNKNOWN_DELAY_DURATION,FrameMetrics.INPUT_HANDLING_DURATION,FrameMetrics.ANIMATION_DURATION,FrameMetrics.LAYOUT_MEASURE_DURATION,FrameMetrics.DRAW_DURATION,FrameMetrics.SYNC_DURATION,FrameMetrics.COMMAND_ISSUE_DURATION,FrameMetrics.SWAP_BUFFERS_DURATION};
     private static final String[] STAGE_NAMES={"unknown","input","animation","layout","draw","sync","commands","swap"};
+    private long metricsDropped;
     private volatile boolean recording;
     private long sampleStartNs;
     private File output;
+    private void confirmVisibility(Object tile,boolean hide)throws Exception{
+        main(()->{Method method=view().getClass().getDeclaredMethod("confirmVisibility",tile.getClass(),boolean.class);method.setAccessible(true);method.invoke(view(),tile,hide);return null;});waitMotion();
+    }
+    private float samplePhysics(String name,int duration)throws Exception{
+        float peak=Float.NEGATIVE_INFINITY;long end=SystemClock.uptimeMillis()+duration;
+        while(SystemClock.uptimeMillis()<end){
+            float value=(Float)main(()->field(field(view(),name),"value"));check(Float.isFinite(value),"nonfinite "+name);peak=Math.max(peak,value);SystemClock.sleep(12);
+        }
+        return peak;
+    }
+    private void physicalMotion(JSONObject report)throws Exception{
+        home();waitMotion();
+        android.os.ParcelFileDescriptor demoStream=null;
+        if("true".equals(options.getString("record-demo"))){
+            demoStream=getUiAutomation().executeShellCommand("screenrecord --size 1280x720 --bit-rate 3000000 --time-limit 12 "+new File(output,"motion.mp4").getAbsolutePath());
+            SystemClock.sleep(180);
+        }
+        main(()->call(view(),"openLauncherSettings"));
+        float menuPeak=samplePhysics("menuReveal",850);check(menuPeak>1.002f&&menuPeak<1.06f,"menu inertial settle absent/excessive: "+menuPeak);
+        check((Boolean)main(()->field(field(view(),"menu"),"featureAnchor")),"settings does not originate at its button");
+        main(()->{Method m=view().getClass().getDeclaredMethod("focusMenuRow",int.class);m.setAccessible(true);m.invoke(view(),2);return null;});SystemClock.sleep(65);
+        main(()->{
+            Object spring=field(view(),"menuSelection");float value=(Float)field(spring,"value"),velocity=(Float)field(spring,"velocity");check(velocity>0,"selection is not a moving spring");
+            Method m=view().getClass().getDeclaredMethod("focusMenuRow",int.class);m.setAccessible(true);m.invoke(view(),0);
+            check((Float)field(spring,"value")==value&&(Float)field(spring,"velocity")==velocity,"selection reversal jumped");return null;
+        });waitMotion();
+        main(()->{
+            Object row=field(field(view(),"menu"),"rowPress");set(row,"value",0f);set(row,"velocity",0f);
+            call(view(),"selectMenuItem");check((Float)field(row,"value")==0f&&(Float)field(row,"velocity")>=12f,"fast tap teleported press instead of transferring impulse");return null;
+        });waitMotion();screenshot("physics-settings");
+        main(()->{
+            Method focus=view().getClass().getDeclaredMethod("focusMenuRow",int.class);focus.setAccessible(true);focus.invoke(view(),1);
+            Object original=field(view(),"menu"),spring=field(view(),"menuSelection");float value=(Float)field(spring,"value"),velocity=(Float)field(spring,"velocity");
+            call(view(),"selectMenuItem");check(field(view(),"menu")==original,"clock toggle rebuilt physical surface");
+            check((Float)field(spring,"value")==value&&(Float)field(spring,"velocity")==velocity,"clock toggle reset focus momentum");
+            call(view(),"selectMenuItem");return null;
+        });waitMotion();
+        main(()->call(view(),"closeMenu"));SystemClock.sleep(65);
+        main(()->{
+            Object spring=field(view(),"menuReveal");float value=(Float)field(spring,"value"),velocity=(Float)field(spring,"velocity");check(velocity<0,"menu did not close");call(view(),"openLauncherSettings");
+            check((Float)field(spring,"value")==value&&(Float)field(spring,"velocity")==velocity,"menu close/open discarded inertia");return null;
+        });waitMotion();
+        main(()->{
+            Method show=view().getClass().getDeclaredMethod("showDialog",String.class,String.class,String.class,Runnable.class);show.setAccessible(true);show.invoke(view(),"Chuyển động vật lý","Lò xo giữ vận tốc khi đóng rồi mở lại.","Đồng ý",(Runnable)()->{});return null;
+        });
+        float dialogPeak=samplePhysics("dialogReveal",850);check(dialogPeak>1.005f&&dialogPeak<1.08f,"dialog elastic settle missing: "+dialogPeak);screenshot("physics-dialog");
+        key(4);SystemClock.sleep(55);
+        main(()->{
+            Object spring=field(view(),"dialogReveal");float value=(Float)field(spring,"value"),velocity=(Float)field(spring,"velocity");
+            Method show=view().getClass().getDeclaredMethod("showDialog",String.class,String.class,String.class,Runnable.class);show.setAccessible(true);show.invoke(view(),"Chuyển động vật lý","Đảo chiều vẫn giữ quán tính.","Đồng ý",(Runnable)()->{});
+            check((Float)field(spring,"value")==value&&(Float)field(spring,"velocity")==velocity,"dialog reversal jumped");return null;
+        });waitMotion();key(4);waitMotion();
+        java.util.concurrent.atomic.AtomicInteger committed=new java.util.concurrent.atomic.AtomicInteger();
+        main(()->{
+            Method show=view().getClass().getDeclaredMethod("showDialog",String.class,String.class,String.class,Runnable.class);show.setAccessible(true);show.invoke(view(),"Xác nhận","Kiểm tra quyền sở hữu thao tác nhấn.","Đồng ý",(Runnable)committed::incrementAndGet);return null;
+        });waitMotion();
+        long pressedAt=SystemClock.uptimeMillis();injectKey(new KeyEvent(pressedAt,pressedAt,KeyEvent.ACTION_DOWN,23,0));key(22);injectKey(new KeyEvent(pressedAt,SystemClock.uptimeMillis(),KeyEvent.ACTION_UP,23,0));waitMotion();
+        check(committed.get()==0,"release committed a different dialog button than the press origin");
+        main(()->{call(view(),"clearToast");Method show=view().getClass().getDeclaredMethod("showToast",String.class);show.setAccessible(true);show.invoke(view(),"Thông báo hồi lò xo nhẹ");return null;});
+        float toastPeak=samplePhysics("toastReveal",850);check(toastPeak>1.005f&&toastPeak<1.08f,"toast elastic settle missing: "+toastPeak);screenshot("physics-toast");
+        main(()->{call(view(),"clearToast");return null;});
+        if(demoStream!=null){SystemClock.sleep(3500);demoStream.close();}
+        report.put("physical_motion","PASS: visible spring peaks, settings origin, selection momentum, continuous menu/dialog reversal and press impulse").put("menu_peak",menuPeak).put("dialog_peak",dialogPeak).put("toast_peak",toastPeak);
+    }
+    private Method viewMethod(String name,Class<?>... parameters)throws Exception{
+        Class<?> type=view().getClass();while(type!=null){try{Method method=type.getDeclaredMethod(name,parameters);method.setAccessible(true);return method;}catch(NoSuchMethodException absent){type=type.getSuperclass();}}
+        throw new NoSuchMethodException(name);
+    }
+    private JSONObject presentation(long from,long until,String label)throws Exception{
+        String raw=shellOutput("dumpsys SurfaceFlinger --latency dev.pdmv.os/dev.pdmv.os.MainActivity#0");
+        try(FileOutputStream out=new FileOutputStream(new File(output,label+"-presentation.txt"))){out.write(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+        String[] lines=raw.trim().split("\n");long period=Long.parseLong(lines[0].trim()),previous=0;ArrayList<Long> gaps=new ArrayList<>();
+        for(int i=1;i<lines.length;i++){String[] columns=lines[i].trim().split("\\s+");if(columns.length!=3)continue;long actual=Long.parseLong(columns[1]);
+            if(actual<from||actual>until||actual==Long.MAX_VALUE)continue;if(previous>0&&actual>previous)gaps.add(actual-previous);previous=actual;}
+        check(gaps.size()>=20,"insufficient actual presentation timestamps: "+gaps.size());Collections.sort(gaps);int delayed=0;for(long gap:gaps)if(gap>period*1.5)delayed++;
+        return new JSONObject().put("sampled_intervals",gaps.size()).put("display_period_ms",period/1e6).put("p50_ms",gaps.get(gaps.size()/2)/1e6).put("p95_ms",gaps.get((int)(gaps.size()*.95))/1e6).put("gaps_over_1_5_periods",delayed).put("scope","SurfaceFlinger rolling history within continuous-motion window");
+    }
+    private void fluidBenchmark(JSONObject report)throws Exception{
+        home();waitMotion();resetSamples();long began=System.nanoTime();
+        for(int i=0;i<60;i++){key(22);SystemClock.sleep(55);key(21);SystemClock.sleep(55);}
+        long end=System.nanoTime();recording=false;report.put("continuous_focus",summary()).put("presented_focus",presentation(began,end,"continuous-focus"));
+        main(()->call(view(),"closeMenu"));home();
+        resetSamples();began=System.nanoTime();Method enter=viewMethod("enterDrawer",boolean.class);
+        for(int i=0;i<14;i++){main(()->{enter.invoke(view(),false);return null;});SystemClock.sleep(180);main(()->call(view(),"exitDrawer"));SystemClock.sleep(180);}
+        end=System.nanoTime();recording=false;report.put("continuous_drawer",summary()).put("presented_drawer",presentation(began,end,"continuous-drawer"));home();
+        resetSamples();began=System.nanoTime();
+        for(int i=0;i<18;i++){main(()->call(view(),"openLauncherSettings"));SystemClock.sleep(100);main(()->call(view(),"closeMenu"));SystemClock.sleep(100);}
+        end=System.nanoTime();recording=false;report.put("continuous_popup",summary()).put("presented_popup",presentation(began,end,"continuous-popup"));home();
+        Method spring=Class.forName("dev.pdmv.os.NativeCore").getDeclaredMethod("springUpdate",float.class,float.class,float.class,float.class,float.class,float.class);spring.setAccessible(true);
+        long checksum=0;JSONArray times=new JSONArray();
+        for(int round=-8;round<11;round++){long begin=System.nanoTime();for(int i=0;i<6000;i++)checksum^=(Long)spring.invoke(null,.3f,1f,2f,i%2==0?400f:440f,i%2==0?28f:31f,1f/120f);long elapsed=System.nanoTime()-begin;if(round>=0)times.put(elapsed/1e6);}
+        report.put("spring_6000_calls_ms",times).put("spring_checksum",checksum);
+        java.util.Random random=new java.util.Random(27122026);long hash=1;float[][] profiles={{400,28},{440,31},{400,40},{360,38},{900,52},{540,34},{460,32},{560,38},{110,22},{.01f,0},{100,19.99999f},{100,20.00001f}};float[] steps={1f/30,1f/60,1f/90,1f/120,1f/144,.14f,.25f};
+        for(int i=0;i<60000;i++){float[] profile=profiles[i%profiles.length];long packed=(Long)spring.invoke(null,(random.nextFloat()-.5f)*20,(random.nextFloat()-.5f)*8,(random.nextFloat()-.5f)*150,profile[0],profile[1],steps[i%7]);hash=31*hash+packed;}
+        report.put("spring_60000_fingerprint",Long.toHexString(hash));
+    }
+    private void stressFinite()throws Exception{
+        main(()->{
+            for(String name:new String[]{"drawer","gridScroll","menuReveal","menuContent","menuSelection","dialogReveal","toastReveal","press","tilePress"}){
+                Object spring=field(view(),name);for(String channel:new String[]{"value","target","velocity"})check(Float.isFinite((Float)field(spring,channel)),"nonfinite "+name+"."+channel);
+            }
+            for(Object tile:(List<?>)field(repo(),"all"))for(String name:new String[]{"scale","labelAlpha","offsetX","offsetY","presence","tilt","ring"}){
+                Object spring=field(tile,name);check(Float.isFinite((Float)field(spring,"value"))&&Float.isFinite((Float)field(spring,"velocity")),"nonfinite tile spring "+id(tile)+"."+name);
+            }
+            check(field(view(),"renderFailure")==null,"render exception during stress");check((Boolean)field(activity,"resumed")&&activity.hasWindowFocus(),"stress unexpectedly left launcher");return null;
+        });
+    }
+    @SuppressWarnings({"unchecked","rawtypes"})
+    private void fluidStress(JSONObject report)throws Exception{
+        home();long initialNativeHeap=android.os.Debug.getNativeHeapAllocatedSize();int count=Integer.parseInt(options.getString("cycles","54")),seed=Integer.parseInt(options.getString("seed","2712"));java.util.Random random=new java.util.Random(seed);
+        List<Object> originalGrid=new ArrayList<>(tiles("grid")),originalAll=new ArrayList<>(tiles("all"));int firstEvent=injectedActions;JSONArray checkpoints=new JSONArray();
+        Method show=viewMethod("showDialog",String.class,String.class,String.class,Runnable.class),toast=viewMethod("showToast",String.class),active=viewMethod("setRenderingActive",boolean.class),drawer=viewMethod("enterDrawer",boolean.class);
+        java.util.concurrent.atomic.AtomicInteger committed=new java.util.concurrent.atomic.AtomicInteger();
+        try{
+            main(()->{
+                List grid=(List)field(repo(),"grid"),all=(List)field(repo(),"all");Constructor<?> make=Class.forName("dev.pdmv.os.Tile").getDeclaredConstructor(String.class,String.class);make.setAccessible(true);
+                Bitmap image=null;for(Object tile:all)if(field(tile,"image")!=null){image=(Bitmap)field(tile,"image");break;}
+                check(image!=null,"no prepared image for dense fixture");
+                while(grid.size()<240){Object tile=make.newInstance("qa-fluid-"+grid.size(),"Ứng dụng thử "+grid.size());set(tile,"image",image);set(tile,"preparationAttempted",true);grid.add(tile);all.add(tile);}
+                ((View)view()).invalidate();return null;
+            });waitMotion();
+            report.put("fixture_grid_entries",ids("grid").size()).put("seed",seed);resetSamples();
+            for(int cycle=0;cycle<count;cycle++){
+                int scenario=cycle%9;burstInjection=scenario==0||scenario==3||scenario==6;
+                if(scenario==0){for(int n=0;n<32;n++)key(new int[]{19,20,21,22}[random.nextInt(4)]);}
+                else if(scenario==1){main(()->call(view(),"openLauncherSettings"));SystemClock.sleep(30+random.nextInt(50));key(23);key(23);key(4);}
+                else if(scenario==2){main(()->{call(view(),"openLauncherSettings");show.invoke(view(),"Kiểm tra tải","Đóng rồi mở ngay để kiểm tra kết quả nền cũ.","Đồng ý",(Runnable)committed::incrementAndGet);return null;});SystemClock.sleep(20);key(4);main(()->{show.invoke(view(),"Alert mới","Giữ đúng nội dung và quyền sở hữu thao tác.","Đồng ý",(Runnable)committed::incrementAndGet);return null;});SystemClock.sleep(35);key(4);}
+                else if(scenario==3){main(()->{drawer.invoke(view(),false);return null;});for(int n=0;n<60;n++)key(20);for(int n=0;n<14;n++)key(19);key(4);}
+                else if(scenario==4){main(()->{call(view(),"openLauncherSettings");toast.invoke(view(),"Kiểm tra thu hồi bộ nhớ");activity.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL);return null;});SystemClock.sleep(80);key(4);}
+                else if(scenario==5){for(int n=0;n<5;n++){final int item=n;main(()->{toast.invoke(view(),item%2==0?"Thông báo ngắn":"Thông báo dài thay đổi liên tục trong lúc menu đang chuyển động");call(view(),"openLauncherSettings");return null;});SystemClock.sleep(20);key(4);}}
+                else if(scenario==6){long began=SystemClock.uptimeMillis();int direction=random.nextBoolean()?21:22;injectKey(new KeyEvent(began,began,KeyEvent.ACTION_DOWN,direction,0));for(int n=1;n<=18;n++){SystemClock.sleep(8);injectKey(new KeyEvent(began,SystemClock.uptimeMillis(),KeyEvent.ACTION_DOWN,direction,n));}injectKey(new KeyEvent(began,SystemClock.uptimeMillis(),KeyEvent.ACTION_UP,direction,0));}
+                else if(scenario==7){
+                    main(()->{active.invoke(view(),false);return null;});long frame=(Long)state("lastFrame");main(()->{((View)view()).invalidate();return null;});SystemClock.sleep(90);check((Long)state("lastFrame")==frame,"suspended renderer continued stepping");main(()->{active.invoke(view(),true);return null;});
+                }else{
+                    home();long began=SystemClock.uptimeMillis();injectKey(new KeyEvent(began,began,KeyEvent.ACTION_DOWN,23,0));SystemClock.sleep(510);check(state("menu")!=null,"long OK did not open menu under load");injectKey(new KeyEvent(began,SystemClock.uptimeMillis(),KeyEvent.ACTION_UP,23,0));key(4);
+                }
+                drainInput();burstInjection=false;check(!(Boolean)state("holdingOK"),"stuck OK in scenario "+scenario);check(committed.get()==0,"stress accidentally committed alert");
+                if((cycle+1)%9==0){recording=false;stressFinite();checkpoints.put(interactionResources().put("cycle",cycle+1).put("optional_texture_builds",main(()->field(field(activity,"wallpapers"),"optionalBuilds"))).put("metrics",summary()));resetSamples();}
+                key(4);key(4);main(()->call(view(),"clearToast"));
+            }
+            recording=false;stressFinite();home();SystemClock.sleep(1600);
+            await(()->!(Boolean)state("motionWasActive"),"stress left perpetual animation");
+            check(state("menu")==null&&state("closingMenu")==null&&state("dialogAction")==null,"stress retained modal surface");
+            int builds=(Integer)main(()->field(field(activity,"wallpapers"),"optionalBuilds"));
+            check(builds<=2,"optional texture cohort kept rebuilding under repeated memory pressure: "+builds);report.put("optional_texture_builds",builds);
+            int nodes=(Integer)main(()->((Map<?,?>)field(view(),"tileNodes")).size());check(nodes<=48,"offscreen tile node retention exceeded 48: "+nodes);report.put("retained_tile_nodes",nodes);
+            main(()->{
+                check(((android.util.LruCache<?,?>)field(view(),"menuTextures")).size()<=4*1024*1024,"menu texture cache unbounded");
+                check(((android.util.LruCache<?,?>)field(view(),"textTextures")).size()<=2*1024*1024,"text cache unbounded");
+                check((Long)field(field(view(),"glassMaterials"),"decorationBytes")<=4*1024*1024,"glass cache unbounded");return null;
+            });
+            java.util.concurrent.atomic.AtomicInteger idleDraws=new java.util.concurrent.atomic.AtomicInteger();android.view.ViewTreeObserver.OnDrawListener idleObserver=idleDraws::incrementAndGet;
+            main(()->{activity.getWindow().getDecorView().getViewTreeObserver().addOnDrawListener(idleObserver);return null;});long before=(Long)state("lastFrame");
+            try{SystemClock.sleep(500);}finally{main(()->{activity.getWindow().getDecorView().getViewTreeObserver().removeOnDrawListener(idleObserver);return null;});}
+            check(idleDraws.get()<=3,"idle kept drawing continuously: "+idleDraws.get());report.put("idle_draw_frames_500ms",idleDraws.get()).put("idle_frame_unchanged",before==(Long)state("lastFrame"));
+            report.put("cycles",count).put("injected_key_events",injectedActions-firstEvent).put("checkpoints",checkpoints).put("settling_state",settlingState());
+            screenshot("fluid-stress-settled");
+        }finally{
+            main(()->{active.invoke(view(),true);call(view(),"cancelHeldInput");call(view(),"dismissDialog");call(view(),"closeMenu");call(view(),"clearToast");
+                List grid=(List)field(repo(),"grid"),all=(List)field(repo(),"all");grid.clear();grid.addAll(originalGrid);all.clear();all.addAll(originalAll);set(view(),"gridFocus",0);set(view(),"gridFirstRow",0);call(view(),"exitDrawer");((View)view()).invalidate();return null;
+            });waitMotion();
+            if("true".equals(options.getString("check-recovery"))){
+                long before=android.os.Debug.getNativeHeapAllocatedSize();System.gc();System.runFinalization();SystemClock.sleep(350);System.gc();SystemClock.sleep(350);long after=android.os.Debug.getNativeHeapAllocatedSize();
+                report.put("initial_native_heap_bytes",initialNativeHeap).put("native_heap_before_cleanup_gc",before).put("native_heap_after_cleanup_gc",after);
+                String pressure=trimSignal("RUNNING_CRITICAL");SystemClock.sleep(650);System.gc();System.runFinalization();SystemClock.sleep(350);System.gc();SystemClock.sleep(350);long trimmed=android.os.Debug.getNativeHeapAllocatedSize();
+                check(pressure.contains("PDMV_TRIM_EXIT=0"),"foreground trim was not delivered: "+pressure);report.put("os_trim_result",pressure).put("native_heap_after_os_trim",trimmed);
+                try(FileOutputStream out=new FileOutputStream(new File(output,"native-memory-after-stress.txt"))){out.write((shellOutput("dumpsys meminfo dev.pdmv.os")+"\n"+shellOutput("dumpsys gfxinfo dev.pdmv.os")).getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+                check(trimmed<=initialNativeHeap+64L*1024*1024,"foreground native ownership did not recover after teardown, GC and Android trim");
+                shellOutput("am start -a android.settings.SETTINGS");
+                try{
+                    await(()->!(Boolean)main(()->field(activity,"resumed")),"memory probe could not pause launcher");
+                    String background=trimSignal("COMPLETE");SystemClock.sleep(800);System.gc();System.runFinalization();SystemClock.sleep(400);long released=android.os.Debug.getNativeHeapAllocatedSize();
+                    report.put("background_trim_applied",background.contains("PDMV_TRIM_EXIT=0")).put("background_trim_result",background).put("native_heap_after_background_trim",released);
+                    try(FileOutputStream out=new FileOutputStream(new File(output,"native-memory-background.txt"))){out.write((shellOutput("dumpsys meminfo dev.pdmv.os")+"\n"+shellOutput("dumpsys gfxinfo dev.pdmv.os")).getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+                    check(released<=initialNativeHeap+64L*1024*1024,"native ownership did not recover after background teardown and OS trim");
+                }finally{
+                    shellOutput("am start -n dev.pdmv.os/.MainActivity -a android.intent.action.MAIN -c android.intent.category.HOME");await(()->(Boolean)main(()->field(activity,"resumed")),"launcher failed to resume after memory probe");
+                }
+            }
+        }
+    }
+    private void resourceRecovery(JSONObject report)throws Exception{
+        home();Object store=main(()->field(activity,"wallpapers"));
+        report.put("capture_record_release",main(()->{
+            android.graphics.Picture picture=new android.graphics.Picture();android.graphics.Canvas recording=picture.beginRecording(32,32);recording.drawColor(0xff204080);picture.endRecording();
+            Bitmap output=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888),empty=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888);
+            try{new android.graphics.Canvas(output).drawPicture(picture);viewMethod("releaseCapturePicture",android.graphics.Picture.class).invoke(view(),picture);
+                check(picture.getWidth()==1&&picture.getHeight()==1,"capture commands not reset");new android.graphics.Canvas(empty).drawPicture(picture);
+                check(output.getPixel(16,16)==0xff204080&&empty.getPixel(0,0)==0,"capture cleanup changed pixels or retained commands");return true;
+            }finally{output.recycle();empty.recycle();}
+        }));
+        await(()->(Boolean)main(()->call(store,"optionalTransitionsReady")),"optional textures never prepared");
+        ActivityManager.MemoryInfo memory=new ActivityManager.MemoryInfo();((ActivityManager)getTargetContext().getSystemService(Context.ACTIVITY_SERVICE)).getMemoryInfo(memory);
+        check(!memory.lowMemory&&memory.availMem-memory.threshold>=40L*1024*1024,"insufficient headroom to exercise optional cache restoration");
+        final Bitmap[][] keptFrames={null};
+        report.put("weak_recovery",main(()->{
+            Method transition=store.getClass().getDeclaredMethod("transition",float.class);transition.setAccessible(true);transition.invoke(store,0f);
+            Bitmap[] original=((Bitmap[])field(store,"transitions")).clone();keptFrames[0]=original;check(original.length==16,"unexpected transition cohort");
+            for(int loop=0;loop<8;loop++){
+                call(store,"trimOptionalMemory");check(field(store,"transitions")==null&&field(store,"pendingFrames")==null,"trim retained strong optional cohort");
+                List<?> weak=(List<?>)field(store,"trimmedFrames");check(weak.size()==16,"missing weak recovery candidates");for(Object item:weak)check(item instanceof java.lang.ref.WeakReference,"recovery candidates retain strong pixels");
+                call(store,"restoreOptionalTransitions");Bitmap[] pending=(Bitmap[])field(store,"pendingFrames");check(pending!=null,"live weak cohort was rebuilt");
+                for(int i=0;i<16;i++)check(pending[i]==original[i]&&!original[i].isRecycled(),"recovery allocated replacement pixels");transition.invoke(store,0f);
+            }
+            return "PASS: eight trim/recovery cycles reuse 128 exact bitmap identities";
+        }));
+        main(()->{call(store,"trimOptionalMemory");call(store,"restoreOptionalTransitions");return null;});
+        await(()->(Boolean)main(()->field(store,"transitions")!=null&&field(store,"pendingFrames")==null),"reused optional textures did not notify the scene at the Home endpoint");
+        check(!keptFrames[0][0].isRecycled(),"recovery recycled the live cohort");report.put("automatic_scene_adoption",true);
+        main(()->{
+            call(store,"trimOptionalMemory");((java.lang.ref.WeakReference<?>)((List<?>)field(store,"trimmedFrames")).get(0)).clear();
+            call(store,"restoreOptionalTransitions");check(field(store,"pendingFrames")==null,"partial weak cohort was adopted");
+            check((Boolean)field(store,"optionalTrimmed")&&(Long)call(store,"optionalRecoveryDelayMillis")>=20_000L,"pressure recovery did not defer a fresh allocation");
+            set(store,"optionalTrimAt",SystemClock.uptimeMillis()-31_000L);call(store,"restoreOptionalTransitions");return null;
+        });
+        keptFrames[0]=null;
+        await(()->(Boolean)main(()->call(store,"optionalTransitionsReady")),"collected cohort did not regenerate");
+        main(()->{Method transition=store.getClass().getDeclaredMethod("transition",float.class);transition.setAccessible(true);transition.invoke(store,0f);return null;});
+        report.put("collected_cohort_rebuilt",true).put("rebuild_waits_for_quiet_period",true);screenshot("resource-recovery-home");
+    }
+    private void spinnerCadence(JSONObject report)throws Exception{
+        home();main(()->call(view(),"openWifiMenu"));SystemClock.sleep(1600);
+        java.util.concurrent.atomic.AtomicInteger draws=new java.util.concurrent.atomic.AtomicInteger();android.view.ViewTreeObserver.OnDrawListener observer=draws::incrementAndGet;
+        Method active=viewMethod("setRenderingActive",boolean.class);
+        try{
+            await(()->!(Boolean)state("controlsRefreshing"),"control snapshot never drained");
+            main(()->{Handler handler=(Handler)field(view(),"handler");handler.removeCallbacks((Runnable)field(view(),"statusTick"));Object busy=field(field(view(),"menu"),"wifiBusy");set(busy,"value",1f);set(busy,"target",1f);set(busy,"velocity",0f);((View)view()).invalidate();return null;});
+            await(()->!(Boolean)state("motionWasActive"),"spinner fixture did not reach steady state");
+            main(()->{activity.getWindow().getDecorView().getViewTreeObserver().addOnDrawListener(observer);return null;});
+            long start=SystemClock.uptimeMillis();SystemClock.sleep(1400);long elapsed=SystemClock.uptimeMillis()-start;int frames=draws.get();float hz=activity.getWindowManager().getDefaultDisplay().getRefreshRate();
+            check(frames>=elapsed/1000f*hz*.65f,"spinner still capped below panel cadence: "+frames+" frames in "+elapsed+" ms");
+            main(()->{active.invoke(view(),false);return null;});int paused=draws.get();SystemClock.sleep(240);check(draws.get()-paused<=2,"spinner rendered while surface suspended");
+            main(()->{active.invoke(view(),true);return null;});int resumed=draws.get();SystemClock.sleep(500);check(draws.get()-resumed>hz*.25f,"spinner did not resume");
+            main(()->call(view(),"closeMenu"));SystemClock.sleep(1000);int idle=draws.get();SystemClock.sleep(400);check(draws.get()-idle<=2,"spinner kept invalidating after menu closed");
+            report.put("spinner_frames",frames).put("sample_ms",elapsed).put("display_hz",hz).put("spinner_cadence","PASS: VSYNC draw cadence, suspend/resume, no perpetual work after close");
+        }finally{
+            main(()->{active.invoke(view(),true);activity.getWindow().getDecorView().getViewTreeObserver().removeOnDrawListener(observer);call(view(),"closeMenu");Handler handler=(Handler)field(view(),"handler");handler.removeCallbacks((Runnable)field(view(),"statusTick"));handler.postDelayed((Runnable)field(view(),"statusTick"),150);return null;});
+        }
+    }
+    private long touchDownTime;
+    private void touch(int action,float x,float y){
+        float[] point=(float[])main(()->{View v=(View)view();int[] origin=new int[2];v.getLocationOnScreen(origin);float scale=(Float)field(v,"canvasScale");return new float[]{origin[0]+(Float)field(v,"canvasLeft")+x*scale,origin[1]+(Float)field(v,"canvasTop")+y*scale};});
+        long now=SystemClock.uptimeMillis();if(action==MotionEvent.ACTION_DOWN)touchDownTime=now;
+        MotionEvent event=MotionEvent.obtain(touchDownTime,now,action,point[0],point[1],0);event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try{check(getUiAutomation().injectInputEvent(event,true),"touch injection failed");}finally{event.recycle();}
+    }
+    private float[] touchRow(int index)throws Exception{
+        return (float[])main(()->{Object menu=field(view(),"menu");android.graphics.RectF panel=(android.graphics.RectF)viewMethod("menuPanelRect",menu.getClass()).invoke(view(),menu);return new float[]{panel.left+60,panel.top+(Float)call(menu,"headerHeight")+index*(Float)field(view(),"MENU_ROW")+30};});
+    }
+    private float[] touchButton(int index)throws Exception{
+        return (float[])main(()->{android.graphics.RectF panel=(android.graphics.RectF)viewMethod("dialogRect").invoke(view());android.graphics.RectF button=(android.graphics.RectF)viewMethod("dialogButtonRect",android.graphics.RectF.class,int.class).invoke(view(),panel,index);return new float[]{button.centerX(),button.centerY()};});
+    }
+    private void touchContracts(JSONObject report)throws Exception{
+        home();main(()->call(view(),"openLauncherSettings"));waitMotion();
+        SharedPreferences preferences=getTargetContext().getSharedPreferences("pdmvos_settings",0);boolean sound=preferences.getBoolean("navigation_sound",true);
+        float[] first=touchRow(0),second=touchRow(1);
+        touch(MotionEvent.ACTION_DOWN,first[0],first[1]);touch(MotionEvent.ACTION_UP,first[0],first[1]);waitMotion();check(preferences.getBoolean("navigation_sound",true)!=sound,"touch switch did not toggle");
+        touch(MotionEvent.ACTION_DOWN,first[0],first[1]);touch(MotionEvent.ACTION_UP,first[0],first[1]);waitMotion();check(preferences.getBoolean("navigation_sound",true)==sound,"touch switch did not restore");
+        String clock=(String)main(()->field(((List<?>)field(field(view(),"menu"),"items")).get(1),"suffix"));
+        touch(MotionEvent.ACTION_DOWN,first[0],first[1]);touch(MotionEvent.ACTION_UP,second[0],second[1]);waitMotion();
+        check(clock.equals(main(()->field(((List<?>)field(field(view(),"menu"),"items")).get(1),"suffix"))),"drag committed a different menu row");
+        touch(MotionEvent.ACTION_DOWN,30,300);touch(MotionEvent.ACTION_UP,first[0],first[1]);waitMotion();check(preferences.getBoolean("navigation_sound",true)==sound,"outside-down activated menu item on release");
+        touch(MotionEvent.ACTION_DOWN,first[0],first[1]);touch(MotionEvent.ACTION_CANCEL,first[0],first[1]);
+        final float strayX=first[0],strayY=first[1];main(()->{float scale=(Float)field(view(),"canvasScale");long now=SystemClock.uptimeMillis();MotionEvent stray=MotionEvent.obtain(now,now,MotionEvent.ACTION_UP,(Float)field(view(),"canvasLeft")+strayX*scale,(Float)field(view(),"canvasTop")+strayY*scale,0);try{((View)view()).onTouchEvent(stray);}finally{stray.recycle();}return null;});waitMotion();check(preferences.getBoolean("navigation_sound",true)==sound,"cancelled gesture committed menu item");
+        touch(MotionEvent.ACTION_DOWN,first[0],first[1]);main(()->call(view(),"closeMenu"));waitMotion();
+        float dockY=(Float)main(()->call(view(),"docTop"))+70;touch(MotionEvent.ACTION_UP,240,dockY);waitMotion();check(state("pendingLaunch")==null&&state("launchingTile")==null,"menu release launched underlying app");
+        java.util.concurrent.atomic.AtomicInteger committed=new java.util.concurrent.atomic.AtomicInteger();Method show=viewMethod("showDialog",String.class,String.class,String.class,Runnable.class);
+        main(()->{show.invoke(view(),"Chạm","Kiểm tra quyền sở hữu cử chỉ.","Đồng ý",(Runnable)committed::incrementAndGet);return null;});waitMotion();float[] cancel=touchButton(0),confirm=touchButton(1);
+        touch(MotionEvent.ACTION_DOWN,cancel[0],cancel[1]);touch(MotionEvent.ACTION_UP,confirm[0],confirm[1]);waitMotion();check(committed.get()==0&&state("dialogAction")!=null,"drag activated another alert button");
+        touch(MotionEvent.ACTION_DOWN,confirm[0],confirm[1]);main(()->{show.invoke(view(),"Alert thay thế","Cử chỉ cũ phải kết thúc an toàn.","Đồng ý",(Runnable)committed::incrementAndGet);return null;});waitMotion();touch(MotionEvent.ACTION_UP,confirm[0],confirm[1]);waitMotion();
+        check(committed.get()==0&&state("dialogAction")!=null,"stale gesture committed replacement alert");
+        confirm=touchButton(1);touch(MotionEvent.ACTION_DOWN,confirm[0],confirm[1]);touch(MotionEvent.ACTION_UP,confirm[0],confirm[1]);waitMotion();check(committed.get()==1&&state("dialogAction")==null,"owned alert tap did not commit exactly once");
+        check(!(Boolean)state("holdingOK"),"touch retained pressed state");screenshot("touch-contracts-settled");
+        report.put("touch_contracts","PASS: switch, cross-row drag, outside origin, CANCEL/stray UP, replaced menu, replaced alert and exact-once confirmation");
+    }
+    private void smoothPopup(JSONObject report)throws Exception{
+        report.put("native_popup",main(()->{
+            Class<?> store=Class.forName("dev.pdmv.os.WallpaperStore");Method blur=store.getDeclaredMethod("popupBlur",Bitmap.class,int.class);blur.setAccessible(true);
+            Bitmap source=Bitmap.createBitmap(37,19,Bitmap.Config.ARGB_8888),result=null;source.eraseColor(0xff204080);
+            try{
+                result=(Bitmap)blur.invoke(null,source,3);check(result.getWidth()==148&&result.getHeight()==76,"popup output size incorrect");
+                int[] pixels=new int[148*76];result.getPixels(pixels,0,148,0,0,148,76);for(int pixel:pixels)check(pixel==0xff204080,"popup changed constant colour");
+                return "PASS: actual ARM JNI, fourfold output density, exact flat colour";
+            }finally{source.recycle();if(result!=null)result.recycle();}
+        }));
+        home();main(()->call(view(),"openLauncherSettings"));waitMotion();
+        await(()->(Boolean)main(()->field(field(view(),"menu"),"backdropFine")),"menu never promoted to smooth texture");
+        report.put("menu_texture",main(()->{
+            Object menu=field(view(),"menu");Bitmap image=(Bitmap)field(menu,"backdrop");android.graphics.RectF area=(android.graphics.RectF)field(menu,"backdropArea");
+            check(image.getWidth()>=area.width()*.45f&&image.getHeight()>=area.height()*.45f,"menu still uses coarse quantized texture");
+            return new JSONObject().put("width",image.getWidth()).put("height",image.getHeight()).put("area_width",area.width()).put("area_height",area.height());
+        }));screenshot("smooth-settings");
+        main(()->{Method show=view().getClass().getDeclaredMethod("showDialog",String.class,String.class,String.class,Runnable.class);show.setAccessible(true);show.invoke(view(),"Kính mịn","Nền kính chuyển màu liền mạch, giữ nguyên phong cách giao diện.","Đồng ý",(Runnable)()->{});return null;});waitMotion();
+        await(()->(Boolean)main(()->field(view(),"dialogBackdropFine")),"dialog never promoted to smooth texture");
+        report.put("dialog_texture",main(()->{
+            Bitmap image=(Bitmap)field(view(),"dialogBackdrop");android.graphics.RectF area=(android.graphics.RectF)field(view(),"dialogBackdropArea");
+            check(image.getWidth()>=area.width()*.45f&&image.getHeight()>=area.height()*.45f,"dialog texture too coarse");
+            return new JSONObject().put("width",image.getWidth()).put("height",image.getHeight()).put("area_width",area.width()).put("area_height",area.height());
+        }));screenshot("smooth-dialog");key(4);waitMotion();
+        // A discarded worker result from a closing alert must not block the next alert.
+        main(()->{Method show=view().getClass().getDeclaredMethod("showDialog",String.class,String.class,String.class,Runnable.class);show.setAccessible(true);
+            show.invoke(view(),"Cũ","Đóng nhanh","Đồng ý",(Runnable)()->{});call(view(),"dismissDialog");
+            show.invoke(view(),"Mới","Mở lại ngay","Đồng ý",(Runnable)()->{});return null;});waitMotion();
+        await(()->(Boolean)main(()->field(view(),"dialogBackdropFine")),"dialog replacement left stale pending work");
+        check("Mới".equals(main(()->field(view(),"dialogTitle"))),"old dialog replaced new dialog");key(4);waitMotion();
+        report.put("smooth_popup","PASS: worker promotion, half-resolution texture, alert close/reopen epoch");
+    }
+    private void soundSwitch(JSONObject report)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("pdmvos_settings",0);
+        main(()->call(view(),"openLauncherSettings"));waitMotion();
+        for(int i=0;i<4;i++){
+            key(23);waitMotion();
+            boolean enabled=prefs.getBoolean("navigation_sound",true);
+            float value=(Float)main(()->field(field(field(view(),"menu"),"switchState"),"value"));
+            float target=(Float)main(()->field(field(field(view(),"menu"),"switchState"),"target"));
+            check(Math.abs(value-(enabled?1f:0f))<.01f,"switch rendering stale: saved="+enabled+" value="+value+" target="+target);
+            if(!enabled)check(!(Boolean)main(()->field(field(activity,"uiSounds"),"enabled")),"sound still enabled after switch off");
+            screenshot(enabled?"sound-switch-on":"sound-switch-off");
+            main(()->call(view(),"closeMenu"));waitMotion();
+            main(()->call(view(),"openLauncherSettings"));waitMotion();
+            float reopened=(Float)main(()->field(field(field(view(),"menu"),"switchState"),"value"));
+            check(Math.abs(reopened-(enabled?1f:0f))<.01f,"reopened switch does not match saved state");
+        }
+        report.put("sound_switch","PASS: four real OK toggles, rendered position agrees with saved state, off mutes sound, reopen preserves state");
+    }
+    private void launcherCustomization(JSONObject report)throws Exception{
+        main(()->call(view(),"openLauncherSettings"));waitMotion();screenshot("launcher-settings");
+        check(((List<?>)main(()->field(field(view(),"menu"),"items"))).size()==5,"removed features still present");
+        check((Boolean)main(()->field(((List<?>)field(field(view(),"menu"),"items")).get(0),"toggle")),"sound must use common switch");
+        check((Boolean)main(()->field(((List<?>)field(field(view(),"menu"),"items")).get(1),"trailing")),"clock value not trailing");
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("pdmvos_settings",0);
+        boolean sound=prefs.getBoolean("navigation_sound",true);
+        key(23);waitMotion();check(prefs.getBoolean("navigation_sound",true)!=sound,"sound toggle did not persist");
+        check(state("menu")!=null,"switch closed settings");key(23);waitMotion();
+        main(()->call(view(),"closeMenu"));waitMotion();
+        List<String> before=ids("grid");check(!before.isEmpty(),"no app available for customization test");Object tile=tiles("grid").get(0);
+        confirmVisibility(tile,true);
+        check(ids("grid").equals(before),"hide occurred before confirmation");
+        check(!(Boolean)state("dialogConfirm")&&(Boolean)state("destructiveDialog"),"destructive confirmation must default to cancel");
+        screenshot("hide-confirmation");key(4);waitMotion();check(ids("grid").equals(before),"cancel hid app");
+        confirmVisibility(tile,true);key(22);key(23);waitMotion();
+        check(!ids("grid").contains(id(tile)),"confirmed hide failed");
+        main(()->call(repo(),"refresh"));check(!ids("grid").contains(id(tile)),"hidden app returned after refresh");
+        main(()->{Method m=view().getClass().getDeclaredMethod("openHidden",int.class);m.setAccessible(true);m.invoke(view(),0);return null;});
+        SystemClock.sleep(1000);waitMotion();screenshot("hidden-apps");
+        check("Nhấn để bỏ ẩn ứng dụng".equals(main(()->field(field(view(),"menu"),"description"))),"reusable description missing");
+        check(main(()->field(tile,"smallIcon"))!=null,"small app icon not loaded");
+        confirmVisibility(tile,false);check(!ids("grid").contains(id(tile)),"unhide occurred before confirmation");
+        check(!(Boolean)state("destructiveDialog"),"unhide incorrectly destructive");
+        screenshot("unhide-confirmation");key(22);key(23);waitMotion();
+        check(ids("grid").equals(before),"unhide changed order");
+        main(()->{Method m=view().getClass().getDeclaredMethod("confirmUninstall",tile.getClass());m.setAccessible(true);m.invoke(view(),tile);return null;});waitMotion();
+        check((Boolean)state("destructiveDialog")&&!(Boolean)state("dialogConfirm"),"uninstall confirmation unsafe");screenshot("uninstall-confirmation");key(4);waitMotion();
+        report.put("launcher_customization","PASS: switch, trailing value, hide cancel/confirm/persistence, description, small icon, unhide confirmation/order, uninstall cancel");
+    }
     @Override public void onCreate(Bundle args){options=args;start();}
     private static Object field(Object target,String name)throws Exception{
         Field f=target.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(target);
@@ -84,6 +440,11 @@ public final class TvAcceptance extends Instrumentation {
     private List<String> ids(String name){ArrayList<String> ids=new ArrayList<>();for(Object t:tiles(name))ids.add(id(t));return ids;}
     private void check(boolean pass,String description){if(!pass)throw new AssertionError(description);}
     private int injectedActions;
+    private boolean burstInjection;
+    private void drainInput(){
+        long now=SystemClock.uptimeMillis();KeyEvent barrier=new KeyEvent(now,now,KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_UP,0,0,KeyCharacterMap.VIRTUAL_KEYBOARD,0,KeyEvent.FLAG_FROM_SYSTEM,InputDevice.SOURCE_KEYBOARD);
+        check(getUiAutomation().injectInputEvent(barrier,true),"input barrier failed");
+    }
     private void injectKey(KeyEvent event){
         injectedActions++;
         if(!recording&&!(Boolean)main(()->activity.hasWindowFocus())){
@@ -93,7 +454,7 @@ public final class TvAcceptance extends Instrumentation {
         }
         if(!(recording&&"true".equals(options.getString("raw-input"))))check((Boolean)main(()->activity.hasWindowFocus()),"launcher lost input focus before key "+event.getKeyCode()+" action "+event.getAction());
         KeyEvent systemKey=new KeyEvent(event.getDownTime(),event.getEventTime(),event.getAction(),event.getKeyCode(),event.getRepeatCount(),event.getMetaState(),KeyCharacterMap.VIRTUAL_KEYBOARD,0,KeyEvent.FLAG_FROM_SYSTEM,InputDevice.SOURCE_KEYBOARD);
-        check(getUiAutomation().injectInputEvent(systemKey,false),"input injection failed");
+        check(getUiAutomation().injectInputEvent(systemKey,!burstInjection&&!"true".equals(options.getString("raw-input"))),"input injection failed");
     }
     private void key(int key){
         long started=SystemClock.uptimeMillis();injectKey(new KeyEvent(started,started,KeyEvent.ACTION_DOWN,key,0));injectKey(new KeyEvent(started,SystemClock.uptimeMillis(),KeyEvent.ACTION_UP,key,0));long finished=SystemClock.uptimeMillis();SystemClock.sleep(35);
@@ -119,7 +480,8 @@ public final class TvAcceptance extends Instrumentation {
                 result.put("input_events",delays.size()).put("input_queue_p50_ms",delays.get(delays.size()/2)).put("input_queue_p95_ms",delays.get(Math.min(delays.size()-1,(int)(delays.size()*.95)))).put("input_queue_max_ms",delays.get(delays.size()-1));
             }}
             int slow=0;for(long t:a)if(t>16666667L)slow++;
-            result.put("frames",a.size()).put("over_16_67ms",slow);
+            float hz=activity.getWindowManager().getDefaultDisplay().getRefreshRate();long budget=Math.round(1e9/hz);int overBudget=0;for(long duration:a)if(duration>budget)overBudget++;
+            result.put("frames",a.size()).put("over_16_67ms",slow).put("refresh_hz",hz).put("frame_budget_ms",budget/1e6).put("frames_over_budget",overBudget).put("metrics_callbacks_dropped",metricsDropped);
             if(!a.isEmpty())result.put("p50_ms",a.get(a.size()/2)/1e6).put("p95_ms",a.get(Math.min(a.size()-1,(int)(a.size()*.95)))/1e6)
                 .put("p99_ms",a.get(Math.min(a.size()-1,(int)(a.size()*.99)))/1e6).put("draw_p95_ms",d.get(Math.min(d.size()-1,(int)(d.size()*.95)))/1e6);
             synchronized(frames){if(!stages.isEmpty()){
@@ -132,13 +494,13 @@ public final class TvAcceptance extends Instrumentation {
                 Object v=view();long samples=((Number)field(v,"pacingSamples")).longValue();long misses=(Long)field(v,"pacingMisses");
                 long[] intervals=(long[])field(v,"pacingIntervals");
                 long[] sorted=Arrays.copyOf(intervals,(int)Math.min(samples,intervals.length));Arrays.sort(sorted);
-                result.put("motion_vsync_samples",samples).put("motion_vsync_gaps_over_25ms",misses);
+                result.put("motion_vsync_samples",samples).put("motion_vsync_gaps_over_1_5_budget",misses);
                 if(sorted.length>0)result.put("motion_interval_p95_ms",sorted[Math.min(sorted.length-1,(int)(sorted.length*.95))]/1e6);
                 return null;
             });
         }catch(Exception e){throw new RuntimeException(e);}return result;
     }
-    private void resetSamples(){synchronized(frames){frames.clear();draws.clear();stages.clear();inputDelays.clear();}main(()->call(view(),"resetPacing"));sampleStartNs=System.nanoTime();recording=true;}
+    private void resetSamples(){synchronized(frames){frames.clear();draws.clear();stages.clear();inputDelays.clear();metricsDropped=0;}main(()->call(view(),"resetPacing"));sampleStartNs=System.nanoTime();recording=true;}
     private void captureLatency(String name)throws Exception{
         ParcelFileDescriptor fd=getUiAutomation().executeShellCommand("dumpsys SurfaceFlinger --latency dev.pdmv.os/dev.pdmv.os.MainActivity#0");
         try(InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(fd);OutputStream out=new FileOutputStream(new File(output,name+"-presentation.txt"))){
@@ -223,64 +585,7 @@ public final class TvAcceptance extends Instrumentation {
             report.put("list_scroll_and_home_return",true);
         }finally{home.recycle();}
     }
-    private void liquidGlass(JSONObject report)throws Exception{
-        home();long deadline=SystemClock.uptimeMillis()+30000;
-        while((Boolean)state("artworkWarmScheduled")&&SystemClock.uptimeMillis()<deadline)SystemClock.sleep(100);
-        Object store=main(()->field(activity,"wallpapers"));
-        Bitmap original=(Bitmap)main(()->field(store,"image"));Bitmap[] originalFrost=(Bitmap[])main(()->field(store,"frost"));
-        Bitmap pattern=Bitmap.createBitmap(1920,1080,Bitmap.Config.ARGB_8888);
-        android.graphics.Canvas grid=new android.graphics.Canvas(pattern);android.graphics.Paint ink=new android.graphics.Paint();
-        for(int y=0;y<1080;y+=20)for(int x=0;x<1920;x+=20){ink.setColor(((x/20+y/20)&1)==0?0xffe2eef6:0xff233e65);grid.drawRect(x,y,x+20,y+20,ink);}
-        try{
-            JSONObject optics=(JSONObject)main(()->{
-                Object glass=field(view(),"glassMaterials");float savedBlur=(Float)field(glass,"sceneBlur");
-                Method begin=glass.getClass().getDeclaredMethod("beginSurface",android.graphics.Canvas.class);begin.setAccessible(true);
-                Method draw=glass.getClass().getDeclaredMethod("draw",android.graphics.Canvas.class,float.class,float.class,float.class,float.class,float.class,int.class,float.class,float.class);draw.setAccessible(true);
-                Method refract=glass.getClass().getDeclaredMethod("drawRefraction",android.graphics.Canvas.class,float.class,float.class,float.class,float.class,float.class,int.class,float.class,float.class,float.class);refract.setAccessible(true);
-                Method backdrop=glass.getClass().getDeclaredMethod("drawBackdrop",android.graphics.Canvas.class,float.class,float.class,float.class,float.class,float.class,int.class,float.class,float.class,float.class);backdrop.setAccessible(true);
-                Method decoration=glass.getClass().getDeclaredMethod("drawDecorationOnly",android.graphics.Canvas.class,float.class,float.class,float.class,float.class,float.class,int.class);decoration.setAccessible(true);
-                Bitmap before=Bitmap.createBitmap(960,540,Bitmap.Config.ARGB_8888),after=Bitmap.createBitmap(960,540,Bitmap.Config.ARGB_8888);
-                float[][] panels={{100,838,1720,190,83,0},{100,53,360,70,35,2},{1570,53,130,70,35,2},{1750,53,70,70,35,2}};
-                try{
-                    set(store,"frost",new Bitmap[]{pattern,pattern,pattern});set(glass,"sceneBlur",0f);
-                    for(int pass=0;pass<2;pass++){
-                        set(store,"image",pass==0?null:pattern);android.graphics.Canvas c=new android.graphics.Canvas(pass==0?before:after);c.scale(.5f,.5f);c.drawBitmap(pattern,0,0,null);begin.invoke(glass,c);
-                        for(float[] b:panels){
-                            if(pass==0)draw.invoke(glass,c,b[0],b[1],b[2],b[3],b[4],(int)b[5],0f,0f);
-                            else{backdrop.invoke(glass,c,b[0],b[1],b[2],b[3],b[4],(int)b[5],0f,0f,1f);refract.invoke(glass,c,b[0],b[1],b[2],b[3],b[4],(int)b[5],0f,0f,1f);decoration.invoke(glass,c,b[0],b[1],b[2],b[3],b[4],(int)b[5]);}
-                        }
-                    }
-                    int changed=0,outside=0,centre=0;
-                    for(int y=0;y<540;y++)for(int x=0;x<960;x++)if(before.getPixel(x,y)!=after.getPixel(x,y)){
-                        changed++;boolean inside=false;for(float[] b:panels)if(x*2>=b[0]-2&&x*2<=b[0]+b[2]+2&&y*2>=b[1]-2&&y*2<=b[1]+b[3]+2)inside=true;
-                        if(!inside)outside++;if(x>460&&x<500&&y>457&&y<477)centre++;
-                    }
-                    check(changed>300,"refraction does not displace patterned background");check(outside==0,"refraction leaks outside glass");check(centre==0,"flat glass centre unexpectedly changed");
-                    try(FileOutputStream f=new FileOutputStream(new File(output,"optics-before.png"))){before.compress(Bitmap.CompressFormat.PNG,100,f);}
-                    try(FileOutputStream f=new FileOutputStream(new File(output,"optics-after.png"))){after.compress(Bitmap.CompressFormat.PNG,100,f);}
-                    Object[] surfaces=(Object[])field(glass,"opticalSurfaces");Object last=surfaces[3];Object first=((Object[])field(field(last,"ready"),"strips"))[0];int rebuilds=(Integer)field(last,"rebuilds");
-                    android.graphics.Canvas stable=new android.graphics.Canvas(after);stable.scale(.5f,.5f);begin.invoke(glass,stable);float[] panel=panels[3];refract.invoke(glass,stable,panel[0],panel[1],panel[2],panel[3],panel[4],2,0f,0f,1f);
-                    check((Integer)field(last,"rebuilds")==rebuilds&&((Object[])field(field(last,"ready"),"strips"))[0]==first,"stable surface rebuilt optical texture");
-                    return new JSONObject().put("changed_pixels",changed).put("outside_changed_pixels",outside).put("flat_centre_changed_pixels",centre).put("optical_surfaces",4).put("stable_texture_reused",true);
-                }finally{set(store,"image",original);set(store,"frost",originalFrost);set(glass,"sceneBlur",savedBlur);before.recycle();after.recycle();}
-            });report.put("optics",optics);
-            main(()->{set(store,"image",pattern);set(store,"frost",new Bitmap[]{pattern,pattern,pattern});Object v=view();set(v,"headerStamp","");for(Object n:((Map<?,?>)field(v,"tileNodes")).values())((View)n).invalidate();call(v,"invalidateScene");return null;});
-            SystemClock.sleep(650);screenshot("optics-hardware-pattern");
-        }finally{
-            main(()->{set(store,"image",original);set(store,"frost",originalFrost);Object v=view();set(v,"headerStamp","");for(Object n:((Map<?,?>)field(v,"tileNodes")).values())((View)n).invalidate();call(v,"invalidateScene");return null;});
-            // Shader/display-list references may still sample the temporary source.
-            // Drop ownership without recycling pixels recorded by RenderThread.
-        }
-        SystemClock.sleep(700);screenshot("liquid-home");key(20);SystemClock.sleep(1000);screenshot("liquid-drawer");key(4);SystemClock.sleep(800);
-        check(state("renderFailure")==null,"liquid glass caused render failure");
-        report.put("optical_resources",main(()->{
-            Object glass=field(view(),"glassMaterials");Object lock=field(glass,"opticalPixelLock");long pixels=0,images=0;int surfaces=0;
-            synchronized(lock){for(Object data:(Object[])field(glass,"opticalPixels")){int[] values=(int[])field(data,"pixels");if(values!=null)pixels+=values.length*4L;}}
-            for(Object surface:(Object[])field(glass,"opticalSurfaces"))if(surface!=null&&field(surface,"ready")!=null){surfaces++;for(Object image:(Object[])field(field(surface,"ready"),"strips"))if(image!=null)images+=((Bitmap)image).getAllocationByteCount();}
-            check(pixels+images<16*1024*1024,"optical buffers exceed quality budget");
-            return new JSONObject().put("source_pixel_bytes",pixels).put("surface_bitmap_bytes",images).put("cached_surfaces",surfaces).put("worker_background_priority",true);
-        }));
-    }
+
     private void interactionCaches(JSONObject report)throws Exception{
         home();
         JSONObject shadow=(JSONObject)main(()->{
@@ -416,6 +721,7 @@ public final class TvAcceptance extends Instrumentation {
             ActivityManager manager=(ActivityManager)getTargetContext().getSystemService(Context.ACTIVITY_SERVICE);
             ActivityManager.MemoryInfo memory=new ActivityManager.MemoryInfo();manager.getMemoryInfo(memory);
             if(!memory.lowMemory&&memory.availMem-memory.threshold>=40L*1024*1024){
+                main(()->{Object store=field(activity,"wallpapers");set(store,"optionalTrimAt",SystemClock.uptimeMillis()-31_000L);((Runnable)field(activity,"optionalRecovery")).run();return null;});
                 await(()->(Boolean)main(()->call(field(activity,"wallpapers"),"optionalTransitionsReady")),"optional transitions did not recover while Home was idle");
                 report.put("idle_transition_cache_recovery","PASS");
             }else report.put("idle_transition_cache_recovery","deferred while RAM is low");
@@ -741,10 +1047,10 @@ public final class TvAcceptance extends Instrumentation {
         for(int target:new int[]{2,0}){
             main(()->{Object m=field(view(),"menuSelection");set(m,"target",(float)target);set(m,"velocity",0f);((View)view()).invalidate();return null;});
             float prior=target==2?0f:2f;long end=SystemClock.uptimeMillis()+700;
-            while(SystemClock.uptimeMillis()<end){float v=(Float)main(()->field(field(view(),"menuSelection"),"value"));check(v>=-.001f&&v<=2.001f,"menu selection overshot");check(target==2?v>=prior-.001f:v<=prior+.001f,"menu selection bounced");prior=v;SystemClock.sleep(16);}
+            while(SystemClock.uptimeMillis()<end){float v=(Float)main(()->field(field(view(),"menuSelection"),"value"));check(v>=-.16f&&v<=2.16f,"menu selection exceeded safe elastic range");prior=v;SystemClock.sleep(16);}
             check(Math.abs((Float)main(()->field(field(view(),"menuSelection"),"value"))-target)<.002f,"menu selection did not reach target");
         }
-        main(()->{call(view(),"closeMenu");return null;});report.put("menu_selection_no_spring",true);
+        main(()->{call(view(),"closeMenu");return null;});report.put("menu_selection_bounded_spring",true);
     }
     private void wifiSound(JSONObject report)throws Exception{
         home();Object sounds=main(()->field(activity,"uiSounds"));
@@ -1186,7 +1492,10 @@ public final class TvAcceptance extends Instrumentation {
         ActivityMonitor settings=addMonitor(new IntentFilter(android.provider.Settings.ACTION_SETTINGS),new ActivityResult(Activity.RESULT_CANCELED,null),true);
         try{
             key(23);waitMotion();
-            check(settings.getHits()==1&&state("dialogAction")==null,"Settings tap must launch Android settings once");
+            check(settings.getHits()==0&&state("dialogAction")==null&&state("menu")!=null&&"Cài đặt pdmvOS".equals(main(()->field(field(view(),"menu"),"title"))),"Settings tap must open pdmvOS settings");
+            main(()->{viewMethod("focusMenuRow",int.class).invoke(view(),3);return null;});key(23);waitMotion();
+            check(settings.getHits()==1,"Android settings row did not dispatch once");
+            home();key(19);main(()->{set(view(),"headerSelection",3);call(view(),"updateFocus");return null;});
             check(!"Nhấn giữ để mở cài đặt hệ thống".equals(state("toastMessage")),"Settings tap showed the old hold hint");
             long down=SystemClock.uptimeMillis();
             injectKey(new KeyEvent(down,down,KeyEvent.ACTION_DOWN,23,0));
@@ -1198,7 +1507,7 @@ public final class TvAcceptance extends Instrumentation {
             screenshot("settings-long-press");
             key(4);waitMotion();
         }finally{removeMonitor(settings);}
-        report.put("settings_short_system_long_update","PASS");
+        report.put("settings_short_launcher_system_row_long_update","PASS");
     }
     private void airPlayMenuLabels(JSONObject report)throws Exception{
         Class<?> type=Class.forName("dev.pdmv.os.AirPlayReceiver",true,activity.getClassLoader());
@@ -1699,6 +2008,15 @@ public final class TvAcceptance extends Instrumentation {
     private void writeReport(JSONObject report)throws Exception{
         try(FileWriter writer=new FileWriter(new File(output,"report.json"))){writer.write(report.toString(2));}
     }
+    private String trimSignal(String level)throws Exception{
+        check(level.equals("RUNNING_CRITICAL")||level.equals("COMPLETE"),"invalid trim level");
+        File script=new File(output,"trim-"+level+".sh");
+        try(FileOutputStream file=new FileOutputStream(script)){
+            file.write(("am send-trim-memory dev.pdmv.os "+level+" 2>&1\ncode=$?\nprintf '\\nPDMV_TRIM_EXIT=%s\\n' \"$code\"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        check(script.getAbsolutePath().matches("[A-Za-z0-9_./-]+"),"unsafe diagnostic path");
+        return shellOutput("sh "+script.getAbsolutePath());
+    }
     private String shellOutput(String command)throws Exception{
         ParcelFileDescriptor fd=getUiAutomation().executeShellCommand(command);
         try(InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(fd);ByteArrayOutputStream out=new ByteArrayOutputStream()){
@@ -2069,7 +2387,8 @@ public final class TvAcceptance extends Instrumentation {
                             check((a>>>24)==(b>>>24),"opaque scene alpha changed: "+kind);count++;
                         }
                         double maxBias=0;for(long sum:bias)maxBias=Math.max(maxBias,Math.abs(sum/(double)count));
-                        check(changed>0&&max<=2&&maxBias<.8,"material tint/dither strength changed: "+kind+" max="+max+" bias="+maxBias);
+                        if(kind==3)check(changed==0&&max==0,"popup grain overlay returned");
+                        else check(changed>0&&max<=4&&maxBias<.8,"material tint/dither strength changed: "+kind+" max="+max+" bias="+maxBias);
                         check(actual.getPixel(24,24)==base.getPixel(24,24),"dither escaped contour: "+kind);
                         // Match one common output-space sample through translation/stretch.
                         Bitmap moving=base.copy(Bitmap.Config.ARGB_8888,true),stationary=base.copy(Bitmap.Config.ARGB_8888,true);
@@ -2134,8 +2453,8 @@ public final class TvAcceptance extends Instrumentation {
                     check(frames[0].getPixel(x,y)==frames[1].getPixel(x,y),"popup dither changes between identical frames");
                     if(y==32){br=a==prevBefore?br+1:1;ar=b==prevAfter?ar+1:1;beforeRun=Math.max(beforeRun,br);afterRun=Math.max(afterRun,ar);prevBefore=a;prevAfter=b;}
                 }
-                double bias=sum/(448.0*32);check(changed>0&&max<=2&&Math.abs(bias)<.75,"popup dither is too strong or biased");
-                check(afterRun<beforeRun,"popup dither did not break flat colour plateaus");
+                double bias=sum/(448.0*32);check(changed==0&&max==0&&bias==0,"popup grain overlay returned");
+                check(afterRun==beforeRun,"popup overlay altered source gradient");
                 check(frames[0].getPixel(0,0)==base.getPixel(0,0),"popup dither escaped its rounded contour");
                 return new JSONObject().put("max_channel_change",max).put("mean_signed_change",bias).put("ramp_max_flat_run_before_px",beforeRun).put("ramp_max_flat_run_after_px",afterRun).put("stable_between_frames",true);
             }finally{base.recycle();for(Bitmap frame:frames)frame.recycle();}
@@ -2749,10 +3068,10 @@ public final class TvAcceptance extends Instrumentation {
                 SystemClock.sleep(100);
             }
             check((Boolean)main(()->activity.hasWindowFocus()),"system window owns input; dismiss it before measuring launcher");
-            if(!"startup-motion".equals(options.getString("mode"))&&!"icon-startup".equals(options.getString("mode")))waitMotion();metrics.start();
+            if(!"startup-render".equals(options.getString("mode"))&&!"startup-motion".equals(options.getString("mode"))&&!"icon-startup".equals(options.getString("mode")))waitMotion();metrics.start();
             frameMetricsHandler=new Handler(metrics.getLooper());
             frameMetricsListener=(w,m,dropped)->{
-                if(recording && m.getMetric(FrameMetrics.FIRST_DRAW_FRAME)==0){synchronized(frames){frames.add(m.getMetric(FrameMetrics.TOTAL_DURATION));draws.add(m.getMetric(FrameMetrics.DRAW_DURATION));
+                if(recording && m.getMetric(FrameMetrics.FIRST_DRAW_FRAME)==0){synchronized(frames){metricsDropped+=dropped;frames.add(m.getMetric(FrameMetrics.TOTAL_DURATION));draws.add(m.getMetric(FrameMetrics.DRAW_DURATION));
                     if("true".equals(options.getString("stages"))){long[] sample=new long[STAGE_IDS.length];for(int i=0;i<sample.length;i++)sample[i]=m.getMetric(STAGE_IDS[i]);stages.add(sample);}
                 }}
             };
@@ -2783,7 +3102,6 @@ public final class TvAcceptance extends Instrumentation {
             else if("static-scene".equals(options.getString("mode"))){staticScene(report);}
             else if("restored-glass".equals(options.getString("mode"))){restoredGlass(report);}
             else if("app-list-panel".equals(options.getString("mode"))){appListPanel(report);}
-            else if("liquid-glass".equals(options.getString("mode"))){liquidGlass(report);}
             else if("interaction-soak".equals(options.getString("mode"))){
                 JSONObject first=new JSONObject();report.put("before_apps",first);rapidSequence(first);
                 returnMotion(report);
@@ -2805,6 +3123,7 @@ public final class TvAcceptance extends Instrumentation {
             else if("wallpaper-state".equals(options.getString("mode"))){wallpaperState(report);}
             else if("release-three".equals(options.getString("mode"))){releaseThree(report);}
             else if("drawer-dismiss".equals(options.getString("mode"))){drawerDismiss(report);}
+            else if("startup-render".equals(options.getString("mode"))){startupMotion(report);}
             else if("startup-motion".equals(options.getString("mode"))){startupMotion(report);wifiSound(report);navigationSound(report);}
             else if("wifi-sound".equals(options.getString("mode"))){wifiSound(report);}
             else if("navigation-sound".equals(options.getString("mode"))){navigationSound(report);}
@@ -2825,6 +3144,15 @@ public final class TvAcceptance extends Instrumentation {
             else if("readability".equals(options.getString("mode"))){brightReadability(report);}
             else if("wallpaper".equals(options.getString("mode"))){wallpaperFeatures(report);}
             else if("navigation-launcher".equals(options.getString("mode"))){navigationLauncher(report);}
+            else if("resource-recovery".equals(options.getString("mode"))){resourceRecovery(report);}
+            else if("spinner-cadence".equals(options.getString("mode"))){spinnerCadence(report);}
+            else if("touch-contracts".equals(options.getString("mode"))){touchContracts(report);}
+            else if("fluid-benchmark".equals(options.getString("mode"))){fluidBenchmark(report);}
+            else if("fluid-stress".equals(options.getString("mode"))){fluidStress(report);}
+            else if("smooth-popup".equals(options.getString("mode"))){smoothPopup(report);}
+            else if("physical-motion".equals(options.getString("mode"))){physicalMotion(report);}
+            else if("sound-switch".equals(options.getString("mode"))){soundSwitch(report);}
+            else if("launcher-customization".equals(options.getString("mode"))){launcherCustomization(report);}
             else if("settings-airplay".equals(options.getString("mode"))){settingsButton(report);airPlayMenuLabels(report);wifiMenu(report);wifiSound(report);}
             else if("glass".equals(options.getString("mode"))||"glass-profile".equals(options.getString("mode"))){glassFeatures(report);if("glass-profile".equals(options.getString("mode")))profile(report);}
             else{

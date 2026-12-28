@@ -44,13 +44,13 @@ pub fn apply(
         return;
     }
     if diameter <= 255 {
-        apply_kernel::<true>(pixels, scratch, width, height, radius, diameter as u32);
+        apply_kernel::<true, true>(pixels, scratch, width, height, radius, diameter as u32);
     } else {
-        apply_kernel::<false>(pixels, scratch, width, height, radius, diameter as u32);
+        apply_kernel::<false, true>(pixels, scratch, width, height, radius, diameter as u32);
     }
 }
 
-fn apply_kernel<const BOUNDED: bool>(
+fn apply_kernel<const BOUNDED: bool, const ENCODE: bool>(
     pixels: &mut [i32],
     scratch: &mut [[u16; 3]],
     width: usize,
@@ -120,11 +120,21 @@ fn apply_kernel<const BOUNDED: bool>(
             }
         }
     }
-    for (out, &p) in pixels[..total].iter_mut().zip(working.iter()) {
-        let r = (p[0] as u32 + 128) >> 8;
-        let g = (p[1] as u32 + 128) >> 8;
-        let b = (p[2] as u32 + 128) >> 8;
-        *out = (0xff00_0000 | (r << 16) | (g << 8) | b) as i32;
+    if ENCODE {
+        for (index, (out, &p)) in pixels[..total].iter_mut().zip(working.iter()).enumerate() {
+            // Quantize retained Q8 fractions once with a spatial threshold. This
+            // avoids coherent contour boundaries before the texture is upscaled.
+            // Integer flat colours remain exact; error stays within one code value.
+            let mut noise = (index as u32)
+                .wrapping_mul(747796405)
+                .wrapping_add(2891336453);
+            noise = ((noise >> ((noise >> 28) + 4)) ^ noise).wrapping_mul(277803737);
+            let threshold = ((noise >> 22) ^ noise) & 255;
+            let r = (p[0] as u32 + threshold) >> 8;
+            let g = (p[1] as u32 + threshold) >> 8;
+            let b = (p[2] as u32 + threshold) >> 8;
+            *out = (0xff00_0000 | (r << 16) | (g << 8) | b) as i32;
+        }
     }
 }
 
@@ -252,7 +262,7 @@ mod tests {
                         *pixel = state as i32;
                     }
                     let mut expected = original.clone();
-                    apply_kernel::<false>(
+                    apply_kernel::<false, true>(
                         &mut expected,
                         &mut vec![[0; 3]; w * h * 2],
                         w,
@@ -348,5 +358,139 @@ mod tests {
             }
         }
         assert!((bias as f64 / count as f64).abs() < 0.05);
+    }
+}
+
+/// Blur into retained Q8 channels, bilinearly resample those fractions, then
+/// quantize only at the final texture resolution. No surface grain is added.
+pub fn popup_resample(
+    source: &mut [i32],
+    width: usize,
+    height: usize,
+    radius: usize,
+    output_width: usize,
+    output_height: usize,
+    output: &mut [i32],
+) -> bool {
+    let count = width.saturating_mul(height);
+    let output_count = output_width.saturating_mul(output_height);
+    if width == 0
+        || height == 0
+        || output_width == 0
+        || output_height == 0
+        || width > 4096
+        || height > 4096
+        || output_width > 4096
+        || output_height > 4096
+        || radius > 127
+        || count > 1_048_576
+        || output_count > 1_048_576
+        || source.len() < count
+        || output.len() < output_count
+    {
+        return false;
+    }
+    let mut scratch = vec![[0u16; 3]; count * 2];
+    if radius == 0 {
+        for (p, &source) in scratch[..count].iter_mut().zip(source.iter()) {
+            let source = source as u32;
+            *p = [
+                ((source >> 8) & 0xff00) as u16,
+                (source & 0xff00) as u16,
+                ((source & 255) << 8) as u16,
+            ];
+        }
+    } else {
+        apply_kernel::<true, false>(
+            source,
+            &mut scratch,
+            width,
+            height,
+            radius,
+            (radius * 2 + 1) as u32,
+        );
+    }
+    let x_samples: Vec<(usize, usize, u32)> = (0..output_width)
+        .map(|x| {
+            let position = ((x as f32 + 0.5) * width as f32 / output_width as f32 - 0.5)
+                .clamp(0.0, (width - 1) as f32);
+            let left = position.floor() as usize;
+            (
+                left,
+                (left + 1).min(width - 1),
+                ((position - left as f32) * 256.0).round() as u32,
+            )
+        })
+        .collect();
+    for y in 0..output_height {
+        let position = ((y as f32 + 0.5) * height as f32 / output_height as f32 - 0.5)
+            .clamp(0.0, (height - 1) as f32);
+        let top = position.floor() as usize;
+        let bottom = (top + 1).min(height - 1);
+        let ty = ((position - top as f32) * 256.0).round() as u32;
+        for (x, &(left, right, tx)) in x_samples.iter().enumerate() {
+            let i = y * output_width + x;
+            let mut seed = (i as u32).wrapping_mul(747796405).wrapping_add(2891336453);
+            seed = ((seed >> ((seed >> 28) + 4)) ^ seed).wrapping_mul(277803737);
+            let threshold = ((seed >> 22) ^ seed) & 255;
+            let mut pixel = 0xff00_0000u32;
+            for c in 0..3 {
+                let a = scratch[top * width + left][c] as u32 * (256 - tx)
+                    + scratch[top * width + right][c] as u32 * tx;
+                let b = scratch[bottom * width + left][c] as u32 * (256 - tx)
+                    + scratch[bottom * width + right][c] as u32 * tx;
+                let q8 = (a * (256 - ty) + b * ty + 32768) >> 16;
+                pixel |= ((q8 + threshold) >> 8).min(255) << (16 - c * 8);
+            }
+            output[i] = pixel as i32;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod popup_tests {
+    use super::*;
+    #[test]
+    fn flat_colour_and_thin_inputs_are_exact() {
+        for (w, h) in [(1, 1), (1, 17), (19, 1), (23, 17)] {
+            for colour in [0xff000000u32, 0xff7f8081, 0xffffffff] {
+                let mut source = vec![colour as i32; w * h];
+                let mut out = vec![0; w * h * 16];
+                assert!(popup_resample(&mut source, w, h, 3, w * 4, h * 4, &mut out));
+                assert!(out.iter().all(|&p| p == colour as i32));
+            }
+        }
+    }
+    #[test]
+    fn smooth_ramp_retains_fractional_precision() {
+        let (w, h, ow, oh) = (64, 12, 256, 48);
+        let mut source = vec![0; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let v = (80 + x) as u32;
+                source[y * w + x] = (0xff000000 | v << 16 | v << 8 | v) as i32;
+            }
+        }
+        let mut out = vec![0; ow * oh];
+        assert!(popup_resample(&mut source, w, h, 3, ow, oh, &mut out));
+        let mut bias = 0.0f64;
+        let mut n = 0;
+        for y in 0..oh {
+            for x in 48..208 {
+                let expected = 80.0 + (x as f64 + 0.5) / 4.0 - 0.5;
+                let actual = (out[y * ow + x] as u32 & 255) as f64;
+                assert!((actual - expected).abs() <= 1.01);
+                bias += actual - expected;
+                n += 1;
+                assert_eq!(
+                    (out[y * ow + x] as u32 >> 16) & 255,
+                    out[y * ow + x] as u32 & 255
+                );
+            }
+        }
+        assert!((bias / n as f64).abs() < 0.08);
+        assert!(!popup_resample(&mut source, w, h, 3, ow, oh, &mut [0; 4]));
+        assert!(!popup_resample(&mut source, 0, h, 3, ow, oh, &mut out));
     }
 }

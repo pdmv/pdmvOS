@@ -73,7 +73,7 @@ public final class MainActivity extends Activity {
             }
         });
     }
-    private Typeface regular, semibold;
+    private Typeface regular, medium, semibold;
     
     private TvControls controls;
     private final HashMap<String,Drawable> solar=new HashMap<>();
@@ -168,6 +168,8 @@ public final class MainActivity extends Activity {
             if(regular==null)regular=Typeface.DEFAULT;
             if(semibold==null)semibold=Typeface.create(regular,Typeface.BOLD);
 
+            try{medium=Typeface.createFromAsset(getAssets(),"fonts/google_sans_flex_medium.ttf");}
+            catch(RuntimeException unavailable){medium=android.os.Build.VERSION.SDK_INT>=28?Typeface.create(regular,500,false):Typeface.create("sans-serif-medium",Typeface.NORMAL);}
             wallpapers=new WallpaperStore(this);
             // Wallpaper loading is asynchronous; the first frame may use
             // the lightweight gradient fallback rather than blocking Activity startup.
@@ -295,11 +297,20 @@ public final class MainActivity extends Activity {
             view.requestControlRefresh();
             if(catalog!=null){view.refreshPackages(packageDirty);packageDirty=false;}
             if(installTracker!=null){installTracker.refresh();view.applyInstallStates();}
-            if(wallpapers!=null)wallpapers.restoreOptionalTransitions();
+            optionalRecovery.run();
+        }
+    };
+    private final Runnable optionalRecovery=new Runnable(){
+        @Override public void run(){
+            if(!resumed||view==null||wallpapers==null||isDestroyed())return;
+            view.handler.removeCallbacks(this);
+            if(view.motionWasActive||view.holdingOK||view.returningTile!=null||view.launchingTile!=null){view.handler.postDelayed(this,500);return;}
+            wallpapers.restoreOptionalTransitions();
+            long delay=wallpapers.optionalRecoveryDelayMillis();if(delay>0)view.handler.postDelayed(this,delay);
         }
     };
     @Override protected void onPause(){
-        if(view!=null)view.handler.removeCallbacks(resumeMaintenance);
+        if(view!=null){view.handler.removeCallbacks(resumeMaintenance);view.handler.removeCallbacks(optionalRecovery);}
         resumed=false;if(installTracker!=null)installTracker.setActive(false);if(uiSounds!=null)uiSounds.setHomeActive(false);
         if(view!=null){view.pausePolling();view.onLeaveForExternalApp();view.setRenderingActive(false);}
         super.onPause();
@@ -352,7 +363,7 @@ public final class MainActivity extends Activity {
             maintenanceWorker.execute(view.artworkMasker::clear);
             ++view.previewEpoch;view.handler.removeCallbacks(view.focusedPreparation);
             if(view.dialogAction==null&&!view.dialogReveal.busy()){
-                view.dialogBackdrop=null;view.dialogBackdropArea=null;view.dialogBackdropKey=Long.MIN_VALUE;
+                view.dialogBackdropEpoch++;view.dialogBackdropFine=false;view.dialogBackdrop=null;view.dialogBackdropArea=null;view.dialogBackdropKey=Long.MIN_VALUE;
             }
             if(view.returningTile==null&&view.launchingTile==null){
                 view.morphTexture=null;view.morphTextureSource=null;view.morphBitmap=null;view.morphShader=null;
@@ -360,7 +371,7 @@ public final class MainActivity extends Activity {
             view.invalidateToastBackdrop();view.glassMaterials.trimMemory();view.invalidateScene();
         }
         if(resumed&&view!=null){
-            view.handler.removeCallbacks(resumeMaintenance);view.handler.postDelayed(resumeMaintenance,3000);
+            view.handler.removeCallbacks(resumeMaintenance);view.handler.removeCallbacks(optionalRecovery);view.handler.postDelayed(resumeMaintenance,3000);
         }
     }
     @Override public void dump(String prefix,java.io.FileDescriptor fd,java.io.PrintWriter writer,String[] args){
@@ -525,7 +536,7 @@ public final class MainActivity extends Activity {
         private final SpringValue menuContent=new SpringValue(0f,720f,52f);
         private final SpringValue menuSelection=new SpringValue(0f,MotionProfile.MENU_SELECTION_K,MotionProfile.MENU_SELECTION_D);
         private final SpringValue menuRowEmphasis=new SpringValue(0f,440f,42f);
-        private final SpringValue inputMenuChange=new SpringValue(1f,440f,42f);
+        private final SpringValue inputMenuChange=new SpringValue(1f,360f,30f);
         private final RectF inputMenuOrigin=new RectF();
         private Menu inputMenuOutgoing;
         private AirPlaySurface airPlaySurface;
@@ -629,7 +640,7 @@ public final class MainActivity extends Activity {
             if(wifiEventsRegistered){unregisterReceiver(wifiEventsReceiver);wifiEventsRegistered=false;}
             handler.removeCallbacks(clockTick);
             handler.removeCallbacks(statusTick);
-            handler.removeCallbacks(wifiSpinnerTick);
+            handler.removeCallbacks(wifiSpinnerTick);removeCallbacks(wifiSpinnerTick);
             handler.removeCallbacks(focusedPreparation);
             removeCallbacks(menuWarmup);handler.removeCallbacks(menuWarmup);
             removeCallbacks(artworkStep);
@@ -648,7 +659,7 @@ public final class MainActivity extends Activity {
         private int secondary(){return 0xffd4d9e1;}
         private int row(){return 0x24ffffff;}
         private int stroke(){return 0x50ffffff;}
-        private static final int DIALOG_ACTION_BLUE=0xff0063cc;
+        private static final int DIALOG_ACTION_BLUE=AppleColors.BLUE;
         private int accent(){return 0xff70b8ff;}
         private final GlassMaterial glassMaterials=new GlassMaterial(wallpapers,(canvas,x,y,w,h,r,p)->drawSquircle(canvas,x,y,w,h,r,p),(w,h,r)->{
             if(r>=Math.min(w,h)/2f){Path path=new Path();path.addRoundRect(0,0,w,h,r,r,Path.Direction.CW);return path;}
@@ -751,7 +762,7 @@ public final class MainActivity extends Activity {
         }
         private String fittedText(String value,float size,boolean bold,float maxWidth){
             String normalized=normalizedText(value);
-            String key=Float.floatToIntBits(size)+":"+bold+":"+Float.floatToIntBits(maxWidth)+":"+normalized;
+            String key=Float.floatToIntBits(size)+":"+bold+":"+(buttonTextDepth>0)+":"+Float.floatToIntBits(maxWidth)+":"+normalized;
             String cached=fittedTexts.get(key);
             if(cached==null){
                 configureTextPaint(measurePaint,size,bold);
@@ -760,11 +771,12 @@ public final class MainActivity extends Activity {
             }
             return cached;
         }
+        private int buttonTextDepth;
         private void configureTextPaint(Paint target,float size,boolean bold){
             target.reset();target.setAntiAlias(true);target.setSubpixelText(true);target.setDither(true);
             target.setHinting(Paint.HINTING_OFF);target.setLinearText(true);
             target.setTextLocale(textLocale);
-            target.setTypeface(bold?semibold:regular);target.setFakeBoldText(false);target.setTextSize(size);target.setTextScaleX(1f);
+            target.setTypeface(bold?semibold:buttonTextDepth>0?medium:regular);target.setFakeBoldText(false);target.setTextSize(size);target.setTextScaleX(1f);
             // Supported on every API in minSdk; preserve graceful vendor fallback.
             try{target.setLetterSpacing(trackingFor(size));}
             catch(RuntimeException typographyError){Log.w(TAG,"letterSpacing unsupported",typographyError);}
@@ -810,9 +822,7 @@ public final class MainActivity extends Activity {
         private float rowOffset(int row){return UiGeometry.gridTransitionOffset(drawerFlow.rowProgress(row-gridScroll.value));}
         private float gridClipTop(){return docTop()+UiGeometry.DOCK_PADDING+UiGeometry.TILE_MAX_HEIGHT+12f;}
         private boolean updateMenuSelection(float dt){
-            menuSelection.value=MotionProfile.stepExponential(menuSelection.value,menuSelection.target,dt,.055f,.001f);
-            menuSelection.velocity=0;
-            return menuSelection.value!=menuSelection.target;
+            return menuSelection.update(dt);
         }
         private float tileWidth(boolean focused){return UiGeometry.TILE_IDLE_WIDTH + (UiGeometry.TILE_MAX_WIDTH-UiGeometry.TILE_IDLE_WIDTH)*(focused?1:0);}
         private float tileHeight(boolean focused){return UiGeometry.TILE_IDLE_HEIGHT + (UiGeometry.TILE_MAX_HEIGHT-UiGeometry.TILE_IDLE_HEIGHT)*(focused?1:0);}
@@ -824,12 +834,12 @@ public final class MainActivity extends Activity {
             if(motionWasActive && lastFrame>0){
                 long interval=now-lastFrame;
                 pacingIntervals[(int)(pacingSamples++%pacingIntervals.length)]=interval;
-                if(interval>25_000_000L)pacingMisses++;
+                if(interval>FrameTiming.budgetNanos(refreshRateHz())*1.5)pacingMisses++;
             }
-            float elapsed=lastFrame==0L?1f/60f:(now-lastFrame)/1_000_000_000f;
+            float elapsed=lastFrame==0L?1f/refreshRateHz():(now-lastFrame)/1_000_000_000f;
             // Idle starts at one VSYNC. During motion, integrate actual elapsed time,
             // including dropped frames; never slow simulated time to disguise a stall.
-            float dt=(!motionWasActive || lastFrame==0L)?1f/60f:Math.min(elapsed,.25f);
+            float dt=FrameTiming.stepSeconds(elapsed,motionWasActive&&lastFrame!=0L,refreshRateHz());
             lastFrame=now;
 
             // Resolve ONE focused tile based on the current input state. Both the
@@ -950,10 +960,12 @@ public final class MainActivity extends Activity {
                     held?MotionProfile.PRESS_IN_K:MotionProfile.PRESS_OUT_K,
                     held?MotionProfile.PRESS_IN_D:MotionProfile.PRESS_OUT_D);
                 active=animatedMenu.rowPress.update(dt)|active;
+                // A switch may belong to any menu row, not only a radio menu.
+                active=animatedMenu.switchState.update(dt)|active;
                 if(animatedMenu.radioMenu()){
                     animatedMenu.separator.aim(animatedMenu.selected>1?1f:0f);
                     boolean scrolling=animatedMenu.scroll.busy();
-                    active=animatedMenu.switchState.update(dt)|animatedMenu.separator.update(dt)|animatedMenu.scroll.update(dt)|active;
+                    active=animatedMenu.separator.update(dt)|animatedMenu.scroll.update(dt)|active;
                     if(scrolling&&!animatedMenu.scroll.busy()&&animatedMenu.sourceHeader==0)prepareWifiLabels(animatedMenu);
                     // Start the status change as the pressed row rises back up.
                     if(animatedMenu.statusMix.value>0f||animatedMenu.rowPress.value<=.45f)
@@ -974,8 +986,8 @@ public final class MainActivity extends Activity {
             motionWasActive=active;
             if(active)postInvalidateOnAnimation();
             else if(wifiSpinnerVisible()){
-                handler.removeCallbacks(wifiSpinnerTick);
-                handler.postDelayed(wifiSpinnerTick,33);
+                handler.removeCallbacks(wifiSpinnerTick);removeCallbacks(wifiSpinnerTick);
+                postOnAnimation(wifiSpinnerTick);
             }
         }
         private final HashMap<String,TileNode> tileNodes=new HashMap<>();
@@ -1099,7 +1111,8 @@ public final class MainActivity extends Activity {
             java.util.Iterator<java.util.Map.Entry<String,TileNode>> iterator=tileNodes.entrySet().iterator();
             while(iterator.hasNext()){
                 java.util.Map.Entry<String,TileNode> entry=iterator.next();
-                if(entry.getValue().seenGeneration!=generation){removeSceneNode(entry.getValue());iterator.remove();}
+                TileNode node=entry.getValue();
+                if(node.seenGeneration!=generation||(tileNodes.size()>48&&node.getVisibility()!=View.VISIBLE)){removeSceneNode(node);iterator.remove();}
             }
             catalog.clearRetired();
             cacheStaticScene(!decorationsMoving());
@@ -1155,7 +1168,7 @@ public final class MainActivity extends Activity {
             }
 
             if(dialogReveal.value>.001f){
-                RectF panel=dialogRect();panel.inset(-28f,-28f);
+                RectF panel=dialogRect();panel.inset(-48f,-72f);
                 if(box==null)box=panel;else box.union(panel);
             }
             Menu m=menu!=null?menu:closingMenu;
@@ -1203,7 +1216,7 @@ public final class MainActivity extends Activity {
                 drawToast(c);drawDialog(c);
                 if(launchingTile!=null && launchReveal.value>.005f)drawLaunchMorph(c);
                 if(returningTile!=null)drawReturnMorph(c);
-            }catch(RuntimeException error){Log.e(TAG,"render.failed.popup",error);}
+            }catch(RuntimeException error){renderFailure=error;Log.e(TAG,"render.failed.popup",error);}
             finally{textOpacity=1f;c.restoreToCount(saved);}
         }
         private long sceneDrawCount;
@@ -1246,11 +1259,11 @@ public final class MainActivity extends Activity {
             drawDock(c,docTop(),progress);
 
         }
-        private final SpringValue toastWidth=new SpringValue(0f,420f,38f),toastChange=new SpringValue(1f,440f,38f);
+        private final SpringValue toastWidth=new SpringValue(0f,340f,29f),toastChange=new SpringValue(1f,440f,38f);
         private String previousToast="";
-        private final SpringValue toastReveal=new SpringValue(0f,245f,24f);
-        private final SpringValue dialogChoice=new SpringValue(0f,440f,38f);
-        private final SpringValue dialogReveal=new SpringValue(0f,360f,31f);
+        private final SpringValue toastReveal=new SpringValue(0f,MotionProfile.TOAST_OPEN_K,MotionProfile.TOAST_OPEN_D);
+        private final SpringValue dialogChoice=new SpringValue(0f,420f,30f);
+        private final SpringValue dialogReveal=new SpringValue(0f,MotionProfile.DIALOG_OPEN_K,MotionProfile.DIALOG_OPEN_D);
         
         private final SpringValue radioChange=new SpringValue(1f,380f,36f);
         private int previousWifi=controls.wifi;
@@ -1262,6 +1275,7 @@ public final class MainActivity extends Activity {
         private String toastMessage="",dialogTitle="",dialogBody="",dialogButton="";
         private Runnable dialogAction;
         private boolean dialogConfirm,updateDialog,destructiveDialog;
+        private int dialogPressedIndex=-1;
         private int dialogDismissals;
         private static final float POPUP_TITLE_SIZE=25f,POPUP_TEXT_SIZE=23f;
         private static final float DIALOG_WIDTH=480f,DIALOG_LINE_HEIGHT=31f;
@@ -1278,7 +1292,7 @@ public final class MainActivity extends Activity {
             if(dialogProgress==100&&updateDialog)handler.postDelayed(finishUpdateProgress,140);
             return true;
         }
-        private final Runnable hideToast=()->{toastReveal.aim(0f);invalidate();};
+        private final Runnable hideToast=()->{toastReveal.aim(0f,MotionProfile.TOAST_CLOSE_K,MotionProfile.TOAST_CLOSE_D);invalidate();};
         private boolean controlsRefreshing;
         private int controlRequest;
         private void requestControlRefresh(){
@@ -1400,7 +1414,7 @@ public final class MainActivity extends Activity {
             if(!toastMessage.equals(message)){previousToast=toastMessage;toastMessage=message;toastChange.value=0;toastChange.velocity=0;toastChange.aim(1f);}
             configureTextPaint(measurePaint,24,false);float desired=Math.min(1100,measurePaint.measureText(normalizedText(message))+88);
             if(toastReveal.value<.001f){toastWidth.value=desired;toastWidth.velocity=0;}
-            toastWidth.aim(desired);toastReveal.aim(1f);handler.removeCallbacks(hideToast);handler.postDelayed(hideToast,3200);invalidate();
+            toastWidth.aim(desired);toastReveal.aim(1f,MotionProfile.TOAST_OPEN_K,MotionProfile.TOAST_OPEN_D);handler.removeCallbacks(hideToast);handler.postDelayed(hideToast,3200);invalidate();
         }
         private long toastSceneKey=Long.MIN_VALUE;
         private long underlyingSceneKey(){
@@ -1476,6 +1490,13 @@ public final class MainActivity extends Activity {
             }
             return key;
         }
+        private void releaseCapturePicture(Picture picture){
+            // Raster replay has completed on this worker. Drop recorded bitmap,
+            // shader and path references now instead of waiting for Picture GC.
+            // This Picture is private to one capture and is never published.
+            try{picture.beginRecording(1,1);picture.endRecording();}
+            catch(RuntimeException|OutOfMemoryError error){Log.w(TAG,"Capture record cleanup deferred",error);}
+        }
         private java.util.concurrent.ExecutorService toastWorker;
         private boolean toastWorkPending;
         private volatile boolean toastWorkerClosed;
@@ -1509,7 +1530,7 @@ public final class MainActivity extends Activity {
                     sample=Bitmap.createBitmap(picture.getWidth(),picture.getHeight(),Bitmap.Config.ARGB_8888);
                     new Canvas(sample).drawPicture(picture);result=WallpaperStore.blur(sample,TOAST_BLUR_RADIUS);result.prepareToDraw();
                 }catch(RuntimeException|OutOfMemoryError error){Log.w(TAG,"Toast blur unavailable",error);}
-                finally{if(sample!=null)sample.recycle();}
+                finally{if(sample!=null)sample.recycle();releaseCapturePicture(picture);}
                 Bitmap ready=result;
                 if(toastWorkerClosed){if(ready!=null)ready.recycle();return;}
                 handler.post(()->{
@@ -1615,19 +1636,39 @@ public final class MainActivity extends Activity {
             clearEdgeOnContextSwitch();
             closeMenu();
             holdingOK=false;pressStartedInDialog=false;handler.removeCallbacks(holdAction);settleReturnState(press,0f);
-            dialogTitle=title;dialogBody=body;dialogButton=button;dialogAction=action;dialogConfirm=false;
+            dialogTitle=title;dialogBody=body;dialogButton=button;dialogAction=action;dialogConfirm=false;dialogPressedIndex=-1;
             settleReturnState(dialogChoice,0);
             handler.removeCallbacks(finishUpdateProgress);
             updateDialog=false;destructiveDialog=false;dialogProgress=-1;shownDialogProgress=0f;
-            dialogBackdropKey=Long.MIN_VALUE;dialogReveal.aim(1f);invalidate();
+            dialogBackdropEpoch++;dialogBackdropFine=false;dialogBackdropKey=Long.MIN_VALUE;dialogReveal.aim(1f,MotionProfile.DIALOG_OPEN_K,MotionProfile.DIALOG_OPEN_D);invalidate();
         }
         private Bitmap dialogBackdrop;
         private RectF dialogBackdropArea;
         private long dialogBackdropKey=Long.MIN_VALUE;
+        private boolean dialogBackdropFine,dialogBackdropPending;
+        private int dialogBackdropEpoch;
         private void refreshDialogBackdrop(RectF panel){
             RectF area=glassCaptureArea(panel);long key=sceneWithMenuKey(area);
-            if(dialogBackdrop==null||key!=dialogBackdropKey||!area.equals(dialogBackdropArea)){
-                dialogBackdrop=captureGlassRegion(area,6,1);dialogBackdropArea=area;dialogBackdropKey=key;
+            if(dialogBackdrop==null||dialogBackdropKey==Long.MIN_VALUE||!area.equals(dialogBackdropArea)){
+                dialogBackdrop=captureGlassRegion(area,6,1);dialogBackdropArea=area;dialogBackdropKey=key;dialogBackdropFine=false;
+            }
+            if(!dialogBackdropPending&&(!dialogBackdropFine||key!=dialogBackdropKey)&&!toastWorkerClosed){
+                Picture picture=recordGlassRegion(area,6,1);int epoch=dialogBackdropEpoch;dialogBackdropPending=true;
+                materialWorker().execute(()->{
+                    Bitmap sample=null,result=null;
+                    try{
+                        sample=Bitmap.createBitmap(picture.getWidth(),picture.getHeight(),Bitmap.Config.ARGB_8888);
+                        new Canvas(sample).drawPicture(picture);result=WallpaperStore.popupBlur(sample,3);result.prepareToDraw();
+                    }catch(RuntimeException|OutOfMemoryError error){Log.w(TAG,"Dialog backdrop unavailable",error);}
+                    finally{if(sample!=null)sample.recycle();releaseCapturePicture(picture);}
+                    Bitmap ready=result;
+                    if(toastWorkerClosed){if(ready!=null)ready.recycle();return;}
+                    handler.post(()->{
+                        dialogBackdropPending=false;
+                        if(toastWorkerClosed||epoch!=dialogBackdropEpoch||dialogReveal.value<.001f){if(ready!=null)ready.recycle();invalidate();return;}
+                        if(ready!=null){dialogBackdrop=ready;dialogBackdropArea=area;dialogBackdropKey=key;dialogBackdropFine=true;invalidateOverlay();}
+                    });
+                });
             }
             glassMaterials.setMenuBackdrop(dialogBackdrop,dialogBackdropArea);
         }
@@ -1635,7 +1676,7 @@ public final class MainActivity extends Activity {
             clearEdgeOnContextSwitch();
             dialogDismissals++;
             handler.removeCallbacks(finishUpdateProgress);
-            dialogAction=null;updateDialog=false;dialogReveal.aim(0f);holdingOK=false;pressStartedInDialog=false;press.aim(0f,MotionProfile.PRESS_OUT_K,MotionProfile.PRESS_OUT_D);invalidate();
+            dialogAction=null;updateDialog=false;dialogReveal.aim(0f,MotionProfile.DIALOG_CLOSE_K,MotionProfile.DIALOG_CLOSE_D);holdingOK=false;pressStartedInDialog=false;press.aim(0f,MotionProfile.PRESS_OUT_K,MotionProfile.PRESS_OUT_D);invalidate();
         }
         private String measuredDialogBody;
         private ArrayList<String> measuredDialogLines;
@@ -1654,6 +1695,7 @@ public final class MainActivity extends Activity {
             UiGeometry.dialogButtonRect(panel.left,panel.right,panel.bottom,!dialogButton.isEmpty(),index,rectScratch);
             return new RectF(rectScratch[0],rectScratch[1],rectScratch[2],rectScratch[3]);
         }
+        private final SurfaceMotion.Frame dialogPose=new SurfaceMotion.Frame(),floatingMenuPose=new SurfaceMotion.Frame();
         private void drawDialog(Canvas c){
             float q=UiGeometry.clamp(dialogReveal.value,0,1);if(q<.001f)return;
             RectF r=dialogRect();
@@ -1661,7 +1703,8 @@ public final class MainActivity extends Activity {
             int save=q==1f?c.save():c.saveLayerAlpha(r.left-28,r.top-28,r.right+28,r.bottom+28,(int)(255*q),Canvas.ALL_SAVE_FLAG);
             glassMaterials.setLiveRims(edgeRegion==4 && edgeDeformed());
             if(edgeRegion==4)stretchEdge(c,r,.009f);
-            c.scale(.94f+.06f*q,.94f+.06f*q,960,540);
+            SurfaceMotion.resolve(SurfaceMotion.DIALOG,dialogReveal.value,dialogReveal.velocity,dialogPose);
+            c.translate(0,dialogPose.y);c.scale(dialogPose.scaleX,dialogPose.scaleY,r.centerX(),r.centerY());
             material(c,r.left,r.top,r.width(),r.height(),UiGeometry.POPUP_RADIUS,3);
             glassMaterials.setLiveRims(false);
             float left=r.left+UiGeometry.POPUP_PADDING,right=r.right-UiGeometry.POPUP_PADDING;
@@ -1672,19 +1715,19 @@ public final class MainActivity extends Activity {
                 if(shownDialogProgress>0)rect(c,left,top,width*shownDialogProgress/100f,8,4,DIALOG_ACTION_BLUE);
             }
             int buttonCount=dialogButton.isEmpty()?1:2;
-            float pressed=pressStartedInDialog?press.value:0f;
+            float pressed=press.value;
             for(int i=0;i<buttonCount;i++){
-                float selected=UiGeometry.clamp(i==0?1f-dialogChoice.value:dialogChoice.value,0,1);
+                float selected=i==0?1f-dialogChoice.value:dialogChoice.value;
                 RectF buttonRect=dialogButtonRect(r,i);
                 float x=buttonRect.left,by=buttonRect.top,w=buttonRect.width(),radius=UiGeometry.POPUP_ROW_RADIUS;
-                float zoom=UiGeometry.popupItemScale(selected,pressed);
+                float zoom=UiGeometry.popupItemScale(selected,i==dialogPressedIndex?pressed:0f);
                 int button=c.save();
                 c.scale(zoom,zoom,buttonRect.centerX(),buttonRect.centerY());
-                if(i==1&&!destructiveDialog){
-                    rect(c,x,by,w,UiGeometry.POPUP_ROW_HEIGHT,radius,DIALOG_ACTION_BLUE);
+                if(i==1){
+                    rect(c,x,by,w,UiGeometry.POPUP_ROW_HEIGHT,radius,destructiveDialog?AppleColors.RED:DIALOG_ACTION_BLUE);
                     glassMaterials.drawRim(c,x,by,w,UiGeometry.POPUP_ROW_HEIGHT,radius,1);
                 }else glassMaterials.drawItem(c,x,by,w,UiGeometry.POPUP_ROW_HEIGHT,radius,1f);
-                int ink=i==1&&destructiveDialog?0xffff494f:fg();
+                int ink=fg();
                 String label=i==0?(buttonCount==1?"Đóng":"Hủy"):dialogButton;
                 menuBitmap(c,dialogButtonBitmap(label,Math.round(w),ink),x,by,1f);
                 c.restoreToCount(button);
@@ -1705,7 +1748,7 @@ public final class MainActivity extends Activity {
             if(headerSelection==0){if(menu!=null&&menu.sourceHeader==0)closeMenu();else openWifiMenu();}
             
             else if(headerSelection==2){if(menu!=null&&menu.sourceHeader==2)closeMenu();else openInputMenu();}
-            else systemSettings();
+            else openLauncherSettings();
             refreshControlStates();invalidate();
         }
         private void openUpdateDialog(){
@@ -1884,7 +1927,7 @@ public final class MainActivity extends Activity {
         }
         private boolean popupOwnsHeaderFocus(){
             return dialogAction!=null||dialogReveal.value>.001f
-                ||(menu!=null&&menu.sourceHeader>=0&&menu.selected>=0);
+                ||(menu!=null&&(menu.sourceHeader>=0||menu.featureAnchor)&&menu.selected>=0);
         }
         private void moveHeader(int direction){
             int next=Math.max(0,Math.min(3,headerSelection+direction));
@@ -2354,7 +2397,7 @@ public final class MainActivity extends Activity {
             Locale locale=Locale.getDefault();
             if(clockFormatter==null||!locale.equals(clockLocale)){
                 String datePattern=android.text.format.DateFormat.getBestDateTimePattern(locale,"EEE d MMM");
-                clockFormatter=new SimpleDateFormat("HH:mm   "+datePattern,locale);clockLocale=locale;
+                clockFormatter=new SimpleDateFormat((prefs.getBoolean("clock_12h",false)?"hh:mm a":"HH:mm")+"   "+datePattern,locale);clockLocale=locale;
             }
             clockFormatter.setTimeZone(java.util.TimeZone.getDefault());
             return clockFormatter.format(now);
@@ -2827,7 +2870,7 @@ public final class MainActivity extends Activity {
                 if(code==KeyEvent.KEYCODE_DPAD_LEFT||code==KeyEvent.KEYCODE_DPAD_RIGHT){
                     dialogConfirm=code==KeyEvent.KEYCODE_DPAD_RIGHT&&!dialogButton.isEmpty();invalidate();return true;
                 }
-                if(code==KeyEvent.KEYCODE_DPAD_CENTER||code==KeyEvent.KEYCODE_ENTER||code==KeyEvent.KEYCODE_NUMPAD_ENTER){if(event.getRepeatCount()==0){holdingOK=true;pressStartedInDialog=true;press.aim(1f,MotionProfile.PRESS_IN_K,MotionProfile.PRESS_IN_D);}invalidate();return true;}
+                if(code==KeyEvent.KEYCODE_DPAD_CENTER||code==KeyEvent.KEYCODE_ENTER||code==KeyEvent.KEYCODE_NUMPAD_ENTER){if(event.getRepeatCount()==0){holdingOK=true;pressStartedInDialog=true;dialogPressedIndex=dialogConfirm?1:0;press.aim(1f,MotionProfile.PRESS_IN_K,MotionProfile.PRESS_IN_D);}invalidate();return true;}
                 return true;
             }
             if(moveMode){
@@ -2921,7 +2964,7 @@ public final class MainActivity extends Activity {
                 if(dialogAction!=null){
                     if(!holdingOK)return true; // A dialog opened by this hold waits for a new press.
                     if(uiSounds!=null)uiSounds.press();
-                    boolean fire=dialogConfirm;Runnable action=dialogAction;
+                    boolean fire=dialogConfirm&&dialogPressedIndex==1;Runnable action=dialogAction;
                     holdingOK=false;handler.removeCallbacks(holdAction);dismissDialog();if(fire)action.run();return true;
                 }
                 if(moveMode){holdingOK=false;press.aim(0f,MotionProfile.PRESS_OUT_K,MotionProfile.PRESS_OUT_D);stopMove();return true;}
@@ -2937,14 +2980,17 @@ public final class MainActivity extends Activity {
             return super.onKeyUp(code,event);
         }
         private static final class Item {
-            final String title,suffix;final Runnable perform;final int wifiId;final boolean connectedWifi;
+            boolean toggle,trailing,destructive,keepOpen;Tile iconTile;Bitmap accessoryLabel;
+            final String title;String suffix;final Runnable perform;final int wifiId;final boolean connectedWifi;
             Item(String title,String suffix,Runnable perform){this(title,suffix,perform,-1,false);}
             Item(String title,String suffix,Runnable perform,int wifiId,boolean connectedWifi){this.title=title;this.suffix=suffix;this.perform=perform;this.wifiId=wifiId;this.connectedWifi=connectedWifi;}
         }
         private final class Menu {
+            String description="";Bitmap descriptionLabel;
+            float headerHeight(){return MENU_HEADER+(description.isEmpty()?0f:36f);}
             String title,suffix="";final ArrayList<Item> items=new ArrayList<>();int selected=0;
             float left,top;
-            boolean nearTile;
+            boolean nearTile,featureAnchor;
             int sourceHeader=-1;
             boolean isAirPlayModeMenu;
             boolean radioEnabled=true;
@@ -2969,10 +3015,10 @@ public final class MainActivity extends Activity {
             final SpringValue rowPress=new SpringValue(0f,MotionProfile.PRESS_IN_K,MotionProfile.PRESS_IN_D);
             int connectedWifi=-1,connectingWifi=-1,previousConnectedWifi=-1,previousConnectingWifi=-1;
             final SpringValue statusMix=new SpringValue(1f,380f,32f);
-            boolean anchored(){return nearTile||sourceHeader>=0;}
+            boolean anchored(){return featureAnchor||nearTile||sourceHeader>=0;}
             Tile sourceTile;
             final MenuMotion.Frame motion=new MenuMotion.Frame();
-            Bitmap backdrop;RectF backdropArea;long backdropKey=Long.MIN_VALUE;
+            Bitmap backdrop;RectF backdropArea;long backdropKey=Long.MIN_VALUE;boolean backdropFine;
             final SpringValue frostMix=new SpringValue(1f,420f,38f);
             Bitmap header;final ArrayList<Bitmap> labels=new ArrayList<>();
             Menu(String title,float anchorX,float anchorY){this.title=title;this.left=anchorX;this.top=anchorY;}
@@ -3056,6 +3102,67 @@ public final class MainActivity extends Activity {
             }
             reflow(true,before);reflow(false,before);invalidateScene();
         }
+        private Menu featureMenu(String title){
+            RectF origin=headerRect(3);Menu m=new Menu(title,origin.centerX(),origin.centerY());m.featureAnchor=true;return m;
+        }
+        private void openLauncherSettings(){
+            Menu m=featureMenu("Cài đặt pdmvOS");
+            m.add("Âm thanh thao tác","",()->{
+                prefs.edit().putBoolean("navigation_sound",!prefs.getBoolean("navigation_sound",true)).apply();
+                uiSounds.refreshPreference();if(menu!=null)menu.switchState.aim(prefs.getBoolean("navigation_sound",true)?1f:0f);
+            });
+            m.items.get(0).toggle=true;settleReturnState(m.switchState,prefs.getBoolean("navigation_sound",true)?1f:0f);
+            m.add("Định dạng giờ",prefs.getBoolean("clock_12h",false)?"12 giờ":"24 giờ",()->{
+                prefs.edit().putBoolean("clock_12h",!prefs.getBoolean("clock_12h",false)).apply();
+                clockFormatter=null;clockTick.run();
+                if(menu!=null){Item row=menu.items.get(1);row.suffix=prefs.getBoolean("clock_12h",false)?"12 giờ":"24 giờ";prepareTrailingValue(row);invalidate();}
+            });
+            m.items.get(1).trailing=true;m.items.get(1).keepOpen=true;
+            m.add("Ứng dụng ẩn",()->openHidden(0));
+            m.add("Cài đặt Android TV",()->systemSettings());
+            m.add("Cập nhật pdmvOS",this::openUpdateDialog);
+            showMenu(m);
+        }
+        private void confirmVisibility(Tile tile,boolean hide){
+            showDialog(hide?"Ẩn ứng dụng?":"Hiện ứng dụng?",
+                hide?tile.label+" sẽ được ẩn khỏi Dock và danh sách ứng dụng. Bạn có thể hiện lại trong Cài đặt pdmvOS.":"Hiện lại "+tile.label+" trong launcher?",
+                hide?"Ẩn ứng dụng":"Hiện ứng dụng",()->{
+                    animateCatalogChange(()->catalog.setHidden(tile,hide));
+                    if(!hide)openHidden(0);
+                });
+            destructiveDialog=hide;
+        }
+        private void confirmUninstall(Tile tile){
+            showDialog("Gỡ cài đặt ứng dụng?","Gỡ "+tile.label+" khỏi TV? Android sẽ yêu cầu xác nhận trước khi gỡ cài đặt.",
+                "Gỡ cài đặt",()->uninstall(tile));destructiveDialog=true;
+        }
+        private void openHidden(int offset){
+            ArrayList<Tile> hidden=new ArrayList<>();
+            for(Tile tile:catalog.all)if(!tile.isEmpty()&&!tile.retired&&catalog.hidden(tile))hidden.add(tile);
+            Menu m=featureMenu("Ứng dụng ẩn");m.description="Nhấn để bỏ ẩn ứng dụng";
+            if(hidden.isEmpty())m.add("Chưa có ứng dụng bị ẩn",this::openLauncherSettings);
+            for(int i=offset;i<Math.min(offset+5,hidden.size());i++){
+                Tile tile=hidden.get(i);m.add(tile.label,()->confirmVisibility(tile,false));m.items.get(m.items.size()-1).iconTile=tile;
+            }
+            if(offset+5<hidden.size())m.add("Trang tiếp",()->openHidden(offset+5));
+            m.add("Quay lại",this::openLauncherSettings);showMenu(m);
+            maintenanceWorker.execute(()->{
+                for(Item item:m.items)if(item.iconTile!=null&&item.iconTile.smallIcon==null){
+                    Tile tile=item.iconTile;
+                    try{
+                        android.graphics.drawable.Drawable icon=getPackageManager().getApplicationIcon(tile.packageName);
+                        Bitmap bitmap=Bitmap.createBitmap(80,80,Bitmap.Config.ARGB_8888);
+                        icon.setBounds(0,0,80,80);icon.draw(new Canvas(bitmap));
+                        Bitmap rounded=Bitmap.createBitmap(80,80,Bitmap.Config.ARGB_8888);
+                        Paint iconMask=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+                        iconMask.setShader(new android.graphics.BitmapShader(bitmap,android.graphics.Shader.TileMode.CLAMP,android.graphics.Shader.TileMode.CLAMP));
+                        new Canvas(rounded).drawRoundRect(0,0,80,80,16,16,iconMask);
+                        bitmap.recycle();rounded.prepareToDraw();tile.smallIcon=rounded;
+                    }catch(Exception unavailable){Log.w(TAG,"Small app icon unavailable",unavailable);}
+                }
+                handler.post(()->{if(menu==m)invalidate();});
+            });
+        }
         private void openTileMenu(){
             boolean dockMode=page==0||focusDrawerDock;
             Tile tile;
@@ -3072,12 +3179,13 @@ public final class MainActivity extends Activity {
             }else{
                 m.add("Mở",()->open(tile));
                 m.add("Sắp xếp ứng dụng",()->startMove(dockMode));
+                m.add("Ẩn ứng dụng",()->confirmVisibility(tile,true));m.items.get(m.items.size()-1).destructive=true;
                 if(dockMode){
                     m.add("Bỏ ghim khỏi Dock",()->animateCatalogChange(()->catalog.unpin(dockFocus)));
                 }else{
                     if(catalog.firstEmptySlot()>=0)m.add("Ghim vào Dock",()->animateCatalogChange(()->catalog.pin(tile)));
                 }
-                if(tile.uninstallable)m.add("Gỡ cài đặt",()->uninstall(tile));
+                if(tile.uninstallable){m.add("Gỡ cài đặt",()->confirmUninstall(tile));m.items.get(m.items.size()-1).destructive=true;}
                 if(tile.packageName!=null)m.add("Thông tin ứng dụng",()->appInfo(tile));
             }
             showMenu(m);
@@ -3087,7 +3195,7 @@ public final class MainActivity extends Activity {
                 clearEdgeOnContextSwitch();
                 closingMenu=menu;menu=null;
                 menuReveal.aim(0f,closingMenu.anchored()?MenuMotion.CLOSE_K:MotionProfile.MENU_CLOSE_K,closingMenu.anchored()?MenuMotion.CLOSE_D:MotionProfile.MENU_CLOSE_D);
-                menuContent.aim(0f,900f,58f);
+                menuContent.aim(1f);
             }
             invalidate();
         }
@@ -3116,30 +3224,30 @@ public final class MainActivity extends Activity {
             if(menu==null||menu.selected<0||!menu.rowEnabled(menu.selected)||(inputMenuOutgoing!=null&&inputMenuChange.value<.5f))return;
             if(uiSounds!=null)uiSounds.press();
             clearEdgeOnContextSwitch();
-            if(menu.pressedRow!=menu.selected||menu.rowPress.value<.68f)settleReturnState(menu.rowPress,.68f);
+            if(menu.pressedRow!=menu.selected||menu.rowPress.value<.35f)menu.rowPress.velocity=Math.max(menu.rowPress.velocity,12f);
             menu.pressedRow=menu.selected;
             menu.rowPress.aim(0f,MotionProfile.PRESS_OUT_K,MotionProfile.PRESS_OUT_D);
             Item item=menu.items.get(menu.selected);
-            if(menu.isAirPlayModeMenu||(menu.sourceHeader==0&&menu.selected<menu.items.size()-1)){
+            if(item.toggle||item.keepOpen||menu.isAirPlayModeMenu||(menu.sourceHeader==0&&menu.selected<menu.items.size()-1)){
                 item.perform.run();invalidate();return;
             }
             closingMenu=menu;menu=null;
             menuReveal.aim(0f,closingMenu.anchored()?MenuMotion.CLOSE_K:MotionProfile.MENU_CLOSE_K,closingMenu.anchored()?MenuMotion.CLOSE_D:MotionProfile.MENU_CLOSE_D);
-            menuContent.aim(0f,900f,58f);
+            menuContent.aim(1f);
             item.perform.run();invalidate();
         }
         private boolean sameMenu(Menu a,Menu b){
-            if(a==null||a.sourceTile!=b.sourceTile||a.sourceHeader!=b.sourceHeader||a.nearTile!=b.nearTile||!a.title.equals(b.title)||!a.suffix.equals(b.suffix)||a.items.size()!=b.items.size())return false;
+            if(a==null||a.sourceTile!=b.sourceTile||a.sourceHeader!=b.sourceHeader||a.nearTile!=b.nearTile||a.featureAnchor!=b.featureAnchor||!a.title.equals(b.title)||!a.description.equals(b.description)||!a.suffix.equals(b.suffix)||a.items.size()!=b.items.size())return false;
             for(int i=0;i<a.items.size();i++){
                 Item left=a.items.get(i),right=b.items.get(i);
-                if(!left.title.equals(right.title)||!left.suffix.equals(right.suffix)||left.wifiId!=right.wifiId||left.connectedWifi!=right.connectedWifi)return false;
+                if(left.toggle!=right.toggle||left.trailing!=right.trailing||left.iconTile!=right.iconTile||left.destructive!=right.destructive||!left.title.equals(right.title)||!left.suffix.equals(right.suffix)||left.wifiId!=right.wifiId||left.connectedWifi!=right.connectedWifi)return false;
             }
             return true;
         }
         private void showMenu(Menu m){
             clearEdgeOnContextSwitch();
             Menu previous=closingMenu;boolean reversing=sameMenu(previous,m);
-            if(previous!=null&&previous.sourceHeader==2&&m.sourceHeader==2&&previous.isAirPlayModeMenu!=m.isAirPlayModeMenu){
+            if(previous!=null&&((previous.sourceHeader==2&&m.sourceHeader==2&&previous.isAirPlayModeMenu!=m.isAirPlayModeMenu)||(previous.featureAnchor&&m.featureAnchor&&!reversing))){
                 inputMenuOrigin.set(menuPanelRect(previous));
                 inputMenuOutgoing=previous;
                 settleReturnState(inputMenuChange,0f);
@@ -3150,10 +3258,11 @@ public final class MainActivity extends Activity {
             }
             if(reversing){
                 if(m.sourceHeader<0)m.selected=Math.min(previous.selected,m.items.size()-1);
-                m.header=previous.header;m.labels.addAll(previous.labels);
+                m.header=previous.header;m.descriptionLabel=previous.descriptionLabel;m.labels.addAll(previous.labels);
+                for(int i=0;i<m.items.size();i++)m.items.get(i).accessoryLabel=previous.items.get(i).accessoryLabel;
                 if(m.sourceHeader==0)prepareWifiLabels(m);
                 if(previous.backdrop!=null&&menuRect(previous).equals(menuRect(m))){
-                    m.backdrop=previous.backdrop;m.backdropArea=new RectF(previous.backdropArea);m.backdropKey=previous.backdropKey;
+                    m.backdrop=previous.backdrop;m.backdropArea=new RectF(previous.backdropArea);m.backdropKey=previous.backdropKey;m.backdropFine=previous.backdropFine;
                 }
             }else prepareMenu(m);
             closingMenu=null;menu=m;
@@ -3184,15 +3293,15 @@ public final class MainActivity extends Activity {
                 Bitmap sample=null,result=null;
                 try{
                     sample=Bitmap.createBitmap(picture.getWidth(),picture.getHeight(),Bitmap.Config.ARGB_8888);
-                    new Canvas(sample).drawPicture(picture);result=WallpaperStore.blur(sample,3);result.prepareToDraw();
+                    new Canvas(sample).drawPicture(picture);result=WallpaperStore.popupBlur(sample,3);result.prepareToDraw();
                 }catch(RuntimeException|OutOfMemoryError error){Log.w(TAG,"Menu backdrop unavailable",error);}
-                finally{if(sample!=null)sample.recycle();}
+                finally{if(sample!=null)sample.recycle();releaseCapturePicture(picture);}
                 Bitmap ready=result;
                 if(toastWorkerClosed){if(ready!=null)ready.recycle();return;}
                 handler.post(()->{
                     menuWorkPending=false;
-                    if(toastWorkerClosed||(m!=menu&&m!=closingMenu)||first&&m.backdrop!=null){if(ready!=null)ready.recycle();return;}
-                    if(ready!=null){m.backdrop=ready;m.backdropArea=area;m.backdropKey=key;invalidateOverlay();}
+                    if(toastWorkerClosed||(m!=menu&&m!=closingMenu)){if(ready!=null)ready.recycle();return;}
+                    if(ready!=null){m.backdrop=ready;m.backdropArea=area;m.backdropKey=key;m.backdropFine=true;invalidateOverlay();}
                 });
             });
         }
@@ -3209,17 +3318,21 @@ public final class MainActivity extends Activity {
                 glassMaterials.setMenuBackdrop(m.backdrop,m.backdropArea);return;
             }
             if(m.backdrop==null||!area.equals(m.backdropArea)){
-                m.backdrop=captureGlassRegion(area,6,0);m.backdropArea=area;m.backdropKey=key;
-            }else if(key!=m.backdropKey)requestMenuBackdrop(m,area,key,false);
+                m.backdrop=captureGlassRegion(area,6,0);m.backdropArea=area;m.backdropKey=key;m.backdropFine=false;
+            }
+            if(!m.backdropFine||key!=m.backdropKey)requestMenuBackdrop(m,area,key,false);
             glassMaterials.setMenuBackdrop(m.backdrop,m.backdropArea);
         }
         private int withOpacity(int color,float opacity){return (Math.round(Color.alpha(color)*opacity)<<24)|(color&0x00ffffff);}
         private float menuHeight(Menu m){
-            return UiGeometry.popupHeight(m.visibleRows());
+            return UiGeometry.popupHeight(m.visibleRows())+m.headerHeight()-MENU_HEADER;
         }
         private RectF menuRect(Menu m){
             UiGeometry.menuRect(m.visibleRows(),m.sourceHeader,m.nearTile,m.left,m.top,rectScratch);
-            return new RectF(rectScratch[0],rectScratch[1],rectScratch[2],rectScratch[3]);
+            RectF panel=new RectF(rectScratch[0],rectScratch[1],rectScratch[2],rectScratch[3]);
+            panel.bottom+=m.headerHeight()-MENU_HEADER;
+            if(panel.bottom>UiGeometry.HEIGHT-20f)panel.offset(0,UiGeometry.HEIGHT-20f-panel.bottom);
+            return panel;
         }
         private MenuMotion.Frame menuMotion(Menu m,RectF target){
             float x=m.left,y=m.top;
@@ -3229,13 +3342,17 @@ public final class MainActivity extends Activity {
                 x=(source.getX()+source.getPivotX()-canvasLeft)/canvasScale;
                 y=(source.getY()+source.getPivotY()-canvasTop)/canvasScale;
             }
-            if(m.sourceHeader>=0)MenuMotion.resolveFromScale(menuReveal.value,menuReveal.velocity,x,y,target.centerX(),target.centerY(),Math.min(44f/MENU_WIDTH,44f/target.height()),m.motion);
+            if(m.sourceHeader>=0||m.featureAnchor)MenuMotion.resolveFromScale(menuReveal.value,menuReveal.velocity,x,y,target.centerX(),target.centerY(),Math.min(44f/MENU_WIDTH,44f/target.height()),m.motion);
             else MenuMotion.resolve(menuReveal.value,menuReveal.velocity,x,y,target.centerX(),target.centerY(),target.height(),m.motion);
             return m.motion;
         }
         private RectF menuVisualRect(Menu m){
             RectF r=menuPanelRect(m);
-            if(!m.anchored())return r;
+            if(!m.anchored()){
+                SurfaceMotion.resolve(SurfaceMotion.MENU,menuReveal.value,menuReveal.velocity,floatingMenuPose);
+                float hw=r.width()*floatingMenuPose.scaleX/2f,hh=r.height()*floatingMenuPose.scaleY/2f,cy=r.centerY()+floatingMenuPose.y;
+                r.set(r.centerX()-hw,cy-hh,r.centerX()+hw,cy+hh);return r;
+            }
             MenuMotion.Frame f=menuMotion(m,r);
             float w=r.width()*f.scaleX/2f,h=r.height()*f.scaleY/2f;
             r.set(f.x-w,f.y-h,f.x+w,f.y+h);return r;
@@ -3245,7 +3362,7 @@ public final class MainActivity extends Activity {
             if(m.sourceHeader==0&&m.wifiHeight.value>0f)
                 r.bottom=r.top+UiGeometry.clamp(m.wifiHeight.value,UiGeometry.popupHeight(2),UiGeometry.popupHeight(8));
             if(inputMenuOutgoing!=null){
-                float progress=UiGeometry.clamp(inputMenuChange.value,0f,1f);
+                float progress=UiGeometry.clamp(inputMenuChange.value,-.04f,1.04f);
                 r.top=inputMenuOrigin.top+(r.top-inputMenuOrigin.top)*progress;
                 r.bottom=inputMenuOrigin.bottom+(r.bottom-inputMenuOrigin.bottom)*progress;
             }
@@ -3317,6 +3434,10 @@ public final class MainActivity extends Activity {
             image.prepareToDraw();textTextures.put(key,image);return image;
         }
         private Bitmap dialogButtonBitmap(String label,int width,int ink){
+            buttonTextDepth++;
+            try{return rasterDialogButton(label,width,ink);}finally{buttonTextDepth--;}
+        }
+        private Bitmap rasterDialogButton(String label,int width,int ink){
             int w=Math.max(1,width);
             String key="dlg-btn|"+w+"|"+ink+"|"+label;
             Bitmap cached=textTextures.get(key);if(cached!=null)return cached;
@@ -3333,6 +3454,10 @@ public final class MainActivity extends Activity {
             return menuLabel(label,suffix,size,bold,height,rightPadding,0f);
         }
         private Bitmap menuLabel(String label,String suffix,float size,boolean bold,int height,float rightPadding,float leftPadding){
+            buttonTextDepth++;
+            try{return rasterMenuLabel(label,suffix,size,bold,height,rightPadding,leftPadding);}finally{buttonTextDepth--;}
+        }
+        private Bitmap rasterMenuLabel(String label,String suffix,float size,boolean bold,int height,float rightPadding,float leftPadding){
             String key="clear|"+size+"|"+bold+"|"+height+"|"+label+"|"+suffix+"|"+rightPadding+"|"+leftPadding;
             Bitmap cached=menuTextures.get(key);if(cached!=null)return cached;
             configureTextPaint(measurePaint,size,bold);Paint.FontMetrics fm=measurePaint.getFontMetrics();
@@ -3357,10 +3482,22 @@ public final class MainActivity extends Activity {
             }
             image.prepareToDraw();menuTextures.put(key,image);return image;
         }
+        private final RectF menuAccessoryBounds=new RectF();
+        private final Paint menuIconPaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
         private Bitmap radioOnLabel,radioOffLabel;
         private void prepareMenu(Menu m){
             if(m.sourceHeader==0)m.wifiHeight.aim(menuHeight(m));
             m.header=menuLabel(m.title,m.suffix,POPUP_TITLE_SIZE,true,(int)MENU_HEADER,0f);
+            if(!m.description.isEmpty()){
+                String key="description|"+m.description;
+                m.descriptionLabel=textTextures.get(key);
+                if(m.descriptionLabel==null){
+                    m.descriptionLabel=textBitmap((int)MENU_WIDTH,36,fg());
+                    Canvas descriptionCanvas=textCanvas(m.descriptionLabel);textOpacity=1f;
+                    drawSettingsText(descriptionCanvas,m.description,UiGeometry.POPUP_TITLE_INSET,24f,20f,fg(),false,MENU_WIDTH-2*UiGeometry.POPUP_TITLE_INSET);
+                    m.descriptionLabel.prepareToDraw();textTextures.put(key,m.descriptionLabel);
+                }
+            }
             if(m.radioMenu()&&radioOnLabel==null){
                 radioOnLabel=menuLabel("Bật","",POPUP_TEXT_SIZE,false,(int)MENU_ROW,72f);
                 radioOffLabel=menuLabel("Tắt","",POPUP_TEXT_SIZE,false,(int)MENU_ROW,72f);
@@ -3368,12 +3505,28 @@ public final class MainActivity extends Activity {
             for(int i=0;i<m.items.size();i++){
                 boolean network=m.sourceHeader==0&&i>0&&i<m.items.size()-1;
                 m.labels.add(network?null:buildMenuRowLabel(m,i,false));
+                Item item=m.items.get(i);
+                if(item.trailing)prepareTrailingValue(item);
             }
             if(m.sourceHeader==0)prepareWifiLabels(m);
         }
+        private void prepareTrailingValue(Item item){
+            String key="trailing|"+item.suffix;
+            item.accessoryLabel=textTextures.get(key);
+            if(item.accessoryLabel!=null)return;
+            item.accessoryLabel=textBitmap(110,(int)MENU_ITEM_HEIGHT,fg());
+            Canvas valueCanvas=textCanvas(item.accessoryLabel);textOpacity=1f;buttonTextDepth++;
+            try{
+                configureTextPaint(measurePaint,POPUP_TEXT_SIZE,false);
+                float baseline=(MENU_ITEM_HEIGHT-measurePaint.ascent()-measurePaint.descent())/2f;
+                text(valueCanvas,item.suffix,110,baseline,POPUP_TEXT_SIZE,fg(),false,Paint.Align.RIGHT);
+            }finally{buttonTextDepth--;}
+            item.accessoryLabel.prepareToDraw();textTextures.put(key,item.accessoryLabel);
+        }
         private Bitmap buildMenuRowLabel(Menu m,int row,boolean network){
             Item item=m.items.get(row);
-            return menuLabel(item.title,item.suffix,POPUP_TEXT_SIZE,false,(int)MENU_ROW,m.radioMenu()?72f:0f,network?42f:0f);
+            return menuLabel(item.title,item.trailing||item.toggle?"":item.suffix,POPUP_TEXT_SIZE,false,(int)MENU_ROW,
+                item.trailing?110f:item.toggle||item.iconTile!=null||m.radioMenu()?72f:0f,network?42f:0f);
         }
         private void prepareWifiLabels(Menu m){
             int first=1+(int)Math.min(m.rowOffset(),m.scroll.target);
@@ -3400,7 +3553,11 @@ public final class MainActivity extends Activity {
                 c.translate(f.x-target.centerX(),f.y-target.centerY());
                 c.scale(f.scaleX,f.scaleY,target.centerX(),target.centerY());
             }
-            float slide=m.anchored()?0f:24f*(1f-q);
+            float slide=0f;
+            if(!m.anchored()){
+                SurfaceMotion.resolve(SurfaceMotion.MENU,menuReveal.value,menuReveal.velocity,floatingMenuPose);
+                c.translate(0,floatingMenuPose.y);c.scale(floatingMenuPose.scaleX,floatingMenuPose.scaleY,target.centerX(),target.centerY());
+            }
             int popup=q==1f?c.save():c.saveLayerAlpha(target.left-26,target.top-26,target.right+26,target.bottom+26,(int)(255*q),Canvas.ALL_SAVE_FLAG);float frost=UiGeometry.clamp(m.frostMix.value,0,1);
             glassMaterials.setLiveRims(edgeRegion==3 && edgeDeformed());
             if(edgeRegion==3)stretchEdge(c,target,.012f);
@@ -3423,13 +3580,14 @@ public final class MainActivity extends Activity {
         }
         private void drawMenuRows(Canvas c,Menu m,RectF target,float alpha,float selection,float emphasis){
             menuBitmap(c,m.header,target.left,target.top,alpha);
+            if(m.descriptionLabel!=null)menuBitmap(c,m.descriptionLabel,target.left,target.top+MENU_HEADER-12f,alpha);
             float busy=m.sourceHeader==0?UiGeometry.clamp(m.wifiBusy.value,0f,1f):0f;
             if(busy>.001f)drawWifiSpinner(c,target.right-MENU_PAD-UiGeometry.POPUP_TEXT_PADDING-17f,
                 target.top+UiGeometry.POPUP_TITLE_INSET+14f,alpha*busy);
-            float rowsTop=target.top+MENU_HEADER;
+            float rowsTop=target.top+m.headerHeight();
             float footerY=target.bottom-MENU_PAD-MENU_ITEM_HEIGHT;
             float scroll=m.rowOffset();
-            float pressed=UiGeometry.clamp(m.rowPress.value,0f,1f);
+            float pressed=UiGeometry.clamp(m.rowPress.value,-.18f,1.12f);
             float firstRowY=rowsTop;
             int viewport=c.save();
             if(m.radioMenu()&&m.separator.value>.001f){
@@ -3443,7 +3601,7 @@ public final class MainActivity extends Activity {
                 if(m.sourceHeader==0&&m.wifiHeight.busy())
                     y=m.selected==m.items.size()-1?footerY:Math.min(y,footerY);
                 int shape=c.save();
-                if(pressed>0f&&m.pressedRow==m.selected){
+                if(Math.abs(pressed)>.0001f&&m.pressedRow==m.selected){
                     y=m.sourceHeader==0&&m.selected==m.items.size()-1
                         ?footerY:rowsTop+m.rowSlot(m.selected,scroll)*MENU_ROW;
                     scalePressedMenuRow(c,target,y,pressed);
@@ -3470,7 +3628,7 @@ public final class MainActivity extends Activity {
             c.scale(scale,scale,target.centerX(),y+MENU_ITEM_HEIGHT*.5f);
         }
         private void drawMenuRow(Canvas c,Menu m,RectF target,int i,float y,float alpha,float pressed){
-            if(i!=m.pressedRow||pressed<=0f){
+            if(i!=m.pressedRow||Math.abs(pressed)<=.0001f){
                 drawMenuRowContent(c,m,target,i,y,alpha);
                 return;
             }
@@ -3493,7 +3651,27 @@ public final class MainActivity extends Activity {
                 return;
             }
             Bitmap label=m.labels.get(i);
-            if(label!=null)menuBitmap(c,label,target.left,y,rowAlpha);
+            if(label!=null){
+                if(item.destructive){
+                    menuIconPaint.setColor(AppleColors.RED);menuIconPaint.setAlpha(Math.round(255*rowAlpha));
+                    menuAccessoryBounds.set(target.left,y,target.left+label.getWidth()/TEXT_RASTER_SCALE,y+label.getHeight()/TEXT_RASTER_SCALE);
+                    c.drawBitmap(label,null,menuAccessoryBounds,menuIconPaint);
+                }else menuBitmap(c,label,target.left,y,rowAlpha);
+            }
+            if(item.toggle)drawRadioSwitch(c,edge,cy,m.switchState.value,rowAlpha);
+            if(item.trailing){
+                menuBitmap(c,item.accessoryLabel,edge-110f,y,rowAlpha);
+            }
+            if(item.iconTile!=null){
+                Bitmap icon=item.iconTile.smallIcon;
+                if(icon!=null&&!icon.isRecycled()){
+                    int saved=c.save();c.clipRect(edge-40f,cy-20f,edge,cy+20f);
+                    float scale=Math.min(40f/icon.getWidth(),40f/icon.getHeight());
+                    paint.setAlpha(Math.round(255*rowAlpha));
+                    menuAccessoryBounds.set(edge-20f-icon.getWidth()*scale/2f,cy-icon.getHeight()*scale/2f,edge-20f+icon.getWidth()*scale/2f,cy+icon.getHeight()*scale/2f);
+                    c.drawBitmap(icon,null,menuAccessoryBounds,paint);paint.setAlpha(255);c.restoreToCount(saved);
+                }
+            }
             if(m.sourceHeader==0&&i<m.items.size()-1)
                 drawWifiSignal(c,target.left+MENU_PAD+UiGeometry.POPUP_TEXT_PADDING+15f,cy,m.wifiNetworks.get(i-1).signal(),fg(),rowAlpha);
             if(m.radioMenu()){
@@ -3521,7 +3699,7 @@ public final class MainActivity extends Activity {
         }
         private void drawRadioSwitch(Canvas c,float edge,float y,float state,float opacity){
             float q=UiGeometry.clamp(state,0f,1f),left=edge-64f;
-            int track=Color.rgb(Math.round(170-126*q),Math.round(177-37*q),Math.round(190+58*q));
+            int track=Color.rgb(Math.round(170*(1-q)),Math.round(177+(145-177)*q),Math.round(190+(255-190)*q));
             rect(c,left,y-16f,64f,32f,16f,withOpacity(track,opacity));
             rect(c,left+3f+23f*q,y-13f,35f,26f,13f,withOpacity(fg(),opacity));
         }
@@ -3564,7 +3742,7 @@ public final class MainActivity extends Activity {
         }
         private final Paint wifiSpinnerPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
         private boolean wifiSpinnerVisible(){
-            if(!resumed||!wifiMenuOpen())return false;
+            if(!resumed||!isRenderingActive()||!wifiMenuOpen())return false;
             if(menu.wifiBusy.value>.001f)return true;
             if(menu.connectingWifi<0)return false;
             int first=1+(int)menu.rowOffset(),last=Math.min(menu.items.size()-1,first+menu.visibleRows()-2);
@@ -3573,9 +3751,9 @@ public final class MainActivity extends Activity {
         }
         private final Runnable wifiSpinnerTick=new Runnable(){
             @Override public void run(){
-                if(!wifiSpinnerVisible())return;
-                if(!motionWasActive)invalidateOverlay();
-                handler.postDelayed(this,33);
+                if(!wifiSpinnerVisible()||motionWasActive)return;
+                invalidateOverlay();
+                postOnAnimation(this);
             }
         };
         private final SweepGradient wifiSpinnerGradient=new SweepGradient(0,0,
@@ -3623,6 +3801,7 @@ public final class MainActivity extends Activity {
             invalidate();
         }
         void cancelHeldInput(){
+            touchGesture=false;touchMenu=null;touchTile=null;
             releaseEdge();
             holdingOK=false;longPressed=false;pressStartedInMenu=false;pressStartedInDialog=false;
             handler.removeCallbacks(holdAction);
@@ -3950,20 +4129,35 @@ public final class MainActivity extends Activity {
             if(click&&handled)performClick();
             return handled;
         }
+        private boolean touchGesture;
+        private Menu touchMenu;
+        private Tile touchTile;
+        private int touchRow=-1,touchHeader=-1,touchDialogEpoch=-1,touchPage;
         private boolean handleTouchEvent(MotionEvent event){
-            if(event.getAction()==MotionEvent.ACTION_CANCEL){holdingOK=false;handler.removeCallbacks(holdAction);press.aim(0f);invalidate();return true;}
+            if(event.getAction()==MotionEvent.ACTION_CANCEL){cancelHeldInput();return true;}
             if(event.getAction()!=MotionEvent.ACTION_UP&&event.getAction()!=MotionEvent.ACTION_DOWN)return true;
             float scale=Math.min(getWidth()/UiGeometry.WIDTH,getHeight()/UiGeometry.HEIGHT);
             if(scale<=0)return true;
             float x=(event.getX()-(getWidth()-UiGeometry.WIDTH*scale)/2f)/scale;
             float y=(event.getY()-(getHeight()-UiGeometry.HEIGHT*scale)/2f)/scale;
             if(event.getAction()==MotionEvent.ACTION_DOWN){
+                touchGesture=true;touchMenu=menu;touchTile=null;touchPage=page;
+                touchRow=menu==null?-1:menuRowAt(menu,x,y);
+                touchHeader=page==0?headerHit(x,y):-1;
+                touchDialogEpoch=dialogAction==null?-1:dialogBackdropEpoch;
                 if(dialogAction==null&&menu==null){
+                    if(y>docTop()&&y<docTop()+UiGeometry.DOCK_HEIGHT){int index=columnAt(x);if(index<catalog.dock.size())touchTile=catalog.dock.get(index);}
+                    else if(page==1){int index=Math.max(0,rowAt(y))*6+columnAt(x);if(index<catalog.grid.size())touchTile=catalog.grid.get(index);}
                     if(page==0&&headerHit(x,y)>=0){focusHeader=true;headerSelection=headerHit(x,y);updateFocus();}
                     else if(y>docTop()&&y<docTop()+UiGeometry.DOCK_HEIGHT){dockFocus=columnAt(x);focusHeader=false;if(page==1)focusDrawerDock=true;}
                     else if(page==1){int rowIndex=rowAt(y);int idx=Math.max(0,rowIndex)*6+columnAt(x);if(idx<catalog.grid.size()){gridFocus=idx;focusDrawerDock=false;}}
                 }else if(menu!=null&&menuRowAt(menu,x,y)>=0){
                     focusMenuRow(menuRowAt(menu,x,y));
+                }
+                if(dialogAction!=null){
+                    RectF panel=dialogRect();
+                    dialogPressedIndex=dialogButtonRect(panel,0).contains(x,y)?0:!dialogButton.isEmpty()&&dialogButtonRect(panel,1).contains(x,y)?1:-1;
+                    if(dialogPressedIndex>=0)dialogConfirm=dialogPressedIndex==1;
                 }
                 holdingOK=true;longPressed=false;pressStartedInDialog=dialogAction!=null;
                 pressStartedInMenu=!pressStartedInDialog&&menu!=null&&menuRowAt(menu,x,y)>=0;
@@ -3972,36 +4166,41 @@ public final class MainActivity extends Activity {
                 if(dialogAction==null&&menu==null)handler.postDelayed(holdAction,440);
                 invalidate();return true;
             }
+            if(!touchGesture)return true;
+            touchGesture=false;Menu pressedMenu=touchMenu;Tile pressedTile=touchTile;touchMenu=null;touchTile=null;
             holdingOK=false;handler.removeCallbacks(holdAction);press.aim(0f);invalidate();
             if(longPressed){longPressed=false;return true;}
+            if(touchDialogEpoch>=0&&(dialogAction==null||touchDialogEpoch!=dialogBackdropEpoch))return true;
+            if(pressedMenu!=null&&menu!=pressedMenu)return true;
+            if(pressedMenu==null&&touchDialogEpoch<0&&(menu!=null||dialogAction!=null))return true;
             if(menu!=null){
                 int row=menuRowAt(menu,x,y);
                 int header=menu.sourceHeader>=0?headerHit(x,y):-1;
-                if(row>=0){focusMenuRow(row);selectMenuItem();}
-                else if(header>=0){if(header!=menu.sourceHeader)closeMenu();headerSelection=header;activateHeader();}
+                if(row>=0){if(row==touchRow){focusMenuRow(row);selectMenuItem();}}
+                else if(header>=0){if(header==touchHeader){if(header!=menu.sourceHeader)closeMenu();headerSelection=header;activateHeader();}}
                 else closeMenu();
                 return true;
             }
             if(dialogAction!=null){
                 RectF panel=dialogRect();
-                boolean fire=!dialogButton.isEmpty()&&dialogButtonRect(panel,1).contains(x,y);
-                if(fire||dialogButtonRect(panel,0).contains(x,y)){
+                boolean fire=dialogPressedIndex==1&&!dialogButton.isEmpty()&&dialogButtonRect(panel,1).contains(x,y);
+                if(fire||dialogPressedIndex==0&&dialogButtonRect(panel,0).contains(x,y)){
                     if(uiSounds!=null)uiSounds.press();
                     Runnable action=dialogAction;dismissDialog();if(fire)action.run();
                 }
                 return true;
             }
-            if(page==0&&headerHit(x,y)>=0){headerSelection=headerHit(x,y);activateHeader();return true;}
+            if(page==0&&headerHit(x,y)>=0){if(touchHeader==headerHit(x,y)){headerSelection=touchHeader;activateHeader();}return true;}
             float top=docTop();
             if(y>top&&y<top+UiGeometry.DOCK_HEIGHT){
-                int idx=columnAt(x);dockFocus=idx;focusHeader=false;
+                int idx=columnAt(x);if(touchPage!=page||idx>=catalog.dock.size()||catalog.dock.get(idx)!=pressedTile)return true;dockFocus=idx;focusHeader=false;
                 if(page==1)focusDrawerDock=true;
                 shortPress();invalidate();return true;
             }
             if(page==1){
                 int rowIndex=rowAt(y);
                 int idx=Math.max(0,rowIndex)*6+columnAt(x);
-                if(idx<catalog.grid.size()){
+                if(idx<catalog.grid.size()&&touchPage==page&&catalog.grid.get(idx)==pressedTile){
                     gridFocus=idx;focusDrawerDock=false;shortPress();invalidate();
                 }
             }
@@ -4009,7 +4208,7 @@ public final class MainActivity extends Activity {
         }
         private int menuRowAt(Menu m,float x,float y){
             RectF rect=menuPanelRect(m);
-            float offset=y-rect.top-MENU_HEADER;
+            float offset=y-rect.top-m.headerHeight();
             if(x<rect.left+MENU_PAD||x>=rect.right-MENU_PAD||offset<0||offset>=m.visibleRows()*MENU_ROW)return -1;
             int slot=(int)(offset/MENU_ROW);
             int row=slot;

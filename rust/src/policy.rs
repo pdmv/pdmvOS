@@ -14,23 +14,25 @@ pub fn select_display_mode(
         return Err("modes");
     }
     let cur = current as usize;
+    if widths[cur] <= 0 || heights[cur] <= 0 || !rates[cur].is_finite() || rates[cur] <= 0.0 { return Err("current mode"); }
     let mut best = cur;
     let mut fastest = rates[cur];
     let current_aspect = (widths[cur] as f64) / (heights[cur] as f64);
     for i in 0..rates.len() {
         if widths[i] > 0
             && heights[i] > 0
+            && rates[i].is_finite() && rates[i] > 0.0
             && (((widths[i] as f64) / (heights[i] as f64)) - current_aspect).abs() <= 0.02
         {
             fastest = fastest.max(rates[i]);
         }
     }
-    let floor = 60.0f32.min(fastest) - 0.6;
+    let floor = fastest - 0.6;
     let aspect = current_aspect;
     for i in 0..widths.len() {
         if widths[i] <= 0
             || heights[i] <= 0
-            || rates[i] < floor
+            || !rates[i].is_finite() || rates[i] <= 0.0 || rates[i] < floor
             || (((widths[i] as f64) / (heights[i] as f64)) - aspect).abs() > 0.02
         {
             continue;

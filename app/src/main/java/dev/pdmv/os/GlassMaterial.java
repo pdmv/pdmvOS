@@ -26,18 +26,17 @@ final class GlassMaterial {
     void beginCapture(){captureDepth++;}
     void endCapture(){captureDepth--;}
     private static BitmapShader createSurfaceDither(){
-        // Fixed ordered noise at the output pixel scale, not at the 1/8-sized
-        // capture scale. It breaks 8-bit colour plateaus without temporal grain.
-        int[] bayer={0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,
-            12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,
-            3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,
-            15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21};
-        int[] pixels=new int[64];
-        for(int i=0;i<pixels.length;i++){
-            int value=bayer[i]-32,alpha=Math.abs(value)>=16?2:1;
-            pixels[i]=(alpha<<24)|(value<0?0:0x00ffffff);
+        // A fixed 64px decorrelated tile avoids the repeating 8px Bayer lattice.
+        // Draw only at output resolution (never inside a downsampled capture).
+        int[] pixels=new int[64*64];int seed=0x50444d56;
+        for(int i=0;i<pixels.length;i+=2){
+            seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
+            int alpha=1+(seed&3);
+            int bright=(seed&4)==0?0x00ffffff:0;
+            pixels[i]=(alpha<<24)|bright;
+            pixels[i+1]=(alpha<<24)|(bright^0x00ffffff);
         }
-        Bitmap noise=Bitmap.createBitmap(pixels,8,8,Bitmap.Config.ARGB_8888);noise.prepareToDraw();
+        Bitmap noise=Bitmap.createBitmap(pixels,64,64,Bitmap.Config.ARGB_8888);noise.prepareToDraw();
         return new BitmapShader(noise,Shader.TileMode.REPEAT,Shader.TileMode.REPEAT);
     }
     // Record the wallpaper coordinate system before any floating surface moves.
@@ -197,7 +196,7 @@ final class GlassMaterial {
         drawSurfaceDither(c,x,y,w,h,r,k,1f);
     }
     private void drawSurfaceDither(Canvas c,float x,float y,float w,float h,float r,int kind,float alpha){
-        if(captureDepth>0||alpha<.001f)return;
+        if(kind==3||captureDepth>0||alpha<.001f)return;
         c.getMatrix(canvasTransform);
         matrix.setTranslate(0,-nativeOffsetY);
         if(canvasTransform.invert(inverseTransform)){

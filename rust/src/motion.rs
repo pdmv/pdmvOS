@@ -3,10 +3,10 @@
 use crate::spring::Spring;
 
 pub mod profile {
-    pub const FOCUS_IN_K: f32 = 420.0;
-    pub const FOCUS_IN_D: f32 = 30.0;
-    pub const FOCUS_OUT_K: f32 = 480.0;
-    pub const FOCUS_OUT_D: f32 = 36.0;
+    pub const FOCUS_IN_K: f32 = 400.0;
+    pub const FOCUS_IN_D: f32 = 28.0;
+    pub const FOCUS_OUT_K: f32 = 440.0;
+    pub const FOCUS_OUT_D: f32 = 31.0;
 
     pub const LABEL_IN_K: f32 = 440.0;
     pub const LABEL_IN_D: f32 = 40.0;
@@ -29,20 +29,20 @@ pub mod profile {
 
     pub const PRESS_IN_K: f32 = 900.0;
     pub const PRESS_IN_D: f32 = 52.0;
-    pub const PRESS_OUT_K: f32 = 520.0;
-    pub const PRESS_OUT_D: f32 = 30.0;
+    pub const PRESS_OUT_K: f32 = 420.0;
+    pub const PRESS_OUT_D: f32 = 26.0;
 
-    pub const HEADER_IN_K: f32 = 420.0;
-    pub const HEADER_IN_D: f32 = 33.0;
-    pub const HEADER_OUT_K: f32 = 480.0;
-    pub const HEADER_OUT_D: f32 = 37.0;
+    pub const HEADER_IN_K: f32 = 400.0;
+    pub const HEADER_IN_D: f32 = 28.0;
+    pub const HEADER_OUT_K: f32 = 440.0;
+    pub const HEADER_OUT_D: f32 = 31.0;
 
-    pub const MENU_OPEN_K: f32 = 600.0;
-    pub const MENU_OPEN_D: f32 = 46.0;
-    pub const MENU_CLOSE_K: f32 = 760.0;
-    pub const MENU_CLOSE_D: f32 = 54.0;
-    pub const MENU_SELECTION_K: f32 = 700.0;
-    pub const MENU_SELECTION_D: f32 = 40.0;
+    pub const MENU_OPEN_K: f32 = 460.0;
+    pub const MENU_OPEN_D: f32 = 32.0;
+    pub const MENU_CLOSE_K: f32 = 560.0;
+    pub const MENU_CLOSE_D: f32 = 38.0;
+    pub const MENU_SELECTION_K: f32 = 540.0;
+    pub const MENU_SELECTION_D: f32 = 34.0;
     pub const LAUNCH_K: f32 = 480.0;
     pub const LAUNCH_D: f32 = 40.0;
     pub const RETURN_K: f32 = 240.0;
@@ -134,7 +134,7 @@ pub mod profile {
         use crate::geometry::{
             clamp, FOCUS_GAIN, TILE_IDLE_HEIGHT, TILE_IDLE_WIDTH, TILE_MAX_HEIGHT, TILE_MAX_WIDTH,
         };
-        let z = clamp(scale_val, 0.0, 1.025);
+        let z = clamp(scale_val, -0.035, 1.055);
         let visible = clamp(presence_val, 0.0, 1.0);
         let compression = (1.0 - PRESS_DEPTH * clamp(pushed, -0.12, 1.0))
             * if retired {
@@ -910,5 +910,33 @@ mod tests {
         profile::clock_char_transition(0.4, 0, 3, 20.0, &mut first);
         profile::clock_char_transition(0.4, 2, 3, 20.0, &mut second);
         assert!(first[6] > second[6] && first[3] < second[3]);
+    }
+}
+
+/// Short-travel surfaces preserve spring overshoot and velocity-derived strain.
+/// Opacity is independent of geometry, so crossing equilibrium never hits a wall.
+pub mod surface {
+    pub fn pose(kind: i32, progress: f32, velocity: f32) -> [f32; 4] {
+        if !progress.is_finite() || !velocity.is_finite() {return [0.0,1.0,1.0,0.0];}
+        let p=progress.clamp(-0.15,1.15);
+        let (start,travel)=if kind==1 {(0.88,40.0)} else {(0.94,24.0)};
+        let base=start+(1.0-start)*p;
+        let strain=(velocity/10.0).tanh()*0.014;
+        let visible=p.clamp(0.0,1.0);
+        let fall=(-velocity/8.0).tanh().max(0.0)*visible*(1.0-visible)*12.0;
+        [travel*(1.0-p)+fall,base/(1.0+strain),base*(1.0+strain),visible]
+    }
+    #[cfg(test)] mod tests {
+        use super::*;
+        #[test] fn equilibrium_and_overshoot(){
+            for kind in [0,1] {
+                assert_eq!(pose(kind,1.0,0.0),[0.0,1.0,1.0,1.0]);
+                let beyond=pose(kind,1.025,0.0);assert!(beyond[0]<0.0&&beyond[1]>1.0&&beyond[3]==1.0);
+                let a=pose(kind,0.7,4.0);let b=pose(kind,0.7,-4.0);assert!(a[2]>a[1]&&b[2]<b[1]);
+                for p in [-100.0,-0.1,0.0,0.6,1.0,100.0] {for v in [-10000.0,0.0,10000.0] {
+                    let f=pose(kind,p,v);assert!(f.iter().all(|x|x.is_finite()));assert!(f[1]>0.8&&f[1]<1.1&&f[2]>0.8&&f[2]<1.1&&f[3]>=0.0&&f[3]<=1.0);
+                }}
+            }
+        }
     }
 }

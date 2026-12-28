@@ -48,6 +48,7 @@ final class UiSounds implements AutoCloseable {
         if(closed)return;
         try{enabled=Settings.System.getInt(context.getContentResolver(),Settings.System.SOUND_EFFECTS_ENABLED,1)!=0;}
         catch(RuntimeException unavailable){enabled=false;}
+        enabled=enabled&&context.getSharedPreferences("pdmvos_settings",Context.MODE_PRIVATE).getBoolean("navigation_sound",true);
         if(!enabled&&returnGate.pending())consumeReturn();
     }
     void navigate(){if(playFocus(sample,lastPlayed)){lastPlayed=SystemClock.uptimeMillis();lastEvent=1;}}

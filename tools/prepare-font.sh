@@ -23,10 +23,10 @@ try:
     from fontTools.varLib.instancer import instantiateVariableFont
 except ImportError:
     raise SystemExit('Install fontTools in the local project .venv')
-for name,weight in [('regular',400),('semibold',600)]:
+for name,weight in [('regular',400),('medium',500),('semibold',600)]:
     font=TTFont(str(source))
     if 'fvar' in font:
-        locations={axis.axisTag:(min(axis.maxValue,max(axis.minValue,weight)) if axis.axisTag=='wght' else axis.defaultValue)
+        locations={axis.axisTag:(min(axis.maxValue,max(axis.minValue,weight)) if axis.axisTag=='wght' else min(axis.maxValue,max(axis.minValue,24)) if axis.axisTag=='opsz' and name=='medium' else axis.defaultValue)
                    for axis in font['fvar'].axes}
         font=instantiateVariableFont(font,locations,inplace=True,updateFontNames=True)
     output=folder/f'google_sans_flex_{name}.ttf'

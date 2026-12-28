@@ -72,6 +72,9 @@ final class WallpaperStore {
     private volatile int generation;
     private volatile int optionalEpoch;
     private boolean optionalTrimmed;
+    private static final long OPTIONAL_RECOVERY_QUIET_MS=30_000L;
+    private long optionalTrimAt;
+    private int optionalBuilds;
     private Runnable listener;
     private int targetWidth=1920,targetHeight=1080;
     WallpaperStore(Context c){
@@ -101,10 +104,22 @@ final class WallpaperStore {
     }
     void setListener(Runnable r){listener=r;}
     void close(){closed=true;++generation;listener=null;worker.shutdownNow();main.removeCallbacksAndMessages(null);}
+    // Weak recovery candidates never retain pixels during pressure. If Android
+    // has not collected them by recovery, reuse the same cohort instead of
+    // allocating another 16 textures while the old native pixels await GC.
+    private java.util.ArrayList<java.lang.ref.WeakReference<Bitmap>> trimmedFrames;
+    private java.lang.ref.WeakReference<Bitmap> trimmedImage,trimmedFrost;
+    private void forgetTrimmedFrames(){trimmedFrames=null;trimmedImage=null;trimmedFrost=null;}
     void trimOptionalMemory(){
         // Published textures may still be referenced by HWUI: release ownership,
         // never recycle a bitmap that RenderThread might still be sampling.
-        ++optionalEpoch;
+        ++optionalEpoch;optionalTrimAt=android.os.SystemClock.uptimeMillis();
+        Bitmap[] previous=transitions!=null?transitions:pendingFrames;
+        if(previous!=null){
+            trimmedFrames=new java.util.ArrayList<>(previous.length);
+            for(Bitmap bitmap:previous)trimmedFrames.add(new java.lang.ref.WeakReference<>(bitmap));
+            trimmedImage=new java.lang.ref.WeakReference<>(image);trimmedFrost=new java.lang.ref.WeakReference<>(frost[2]);
+        }
         optionalTrimmed=true;
         transitions=null;pendingFrames=null;pendingSource=null;pendingFrost=null;
         transitionSource=null;transitionFrost=null;optionalCohort=null;
@@ -118,9 +133,26 @@ final class WallpaperStore {
         try{manager.getMemoryInfo(memory);}
         catch(RuntimeException unavailable){Log.w(TAG,"Memory information unavailable",unavailable);return;}
         if(memory.lowMemory||memory.availMem-memory.threshold<40L*1024*1024)return;
+        if(trimmedFrames!=null&&trimmedImage.get()==image&&trimmedFrost.get()==frost[2]){
+            Bitmap[] reusable=new Bitmap[trimmedFrames.size()];boolean complete=true;
+            for(int i=0;i<reusable.length;i++){reusable[i]=trimmedFrames.get(i).get();if(reusable[i]==null||reusable[i].isRecycled()){complete=false;break;}}
+            if(complete){
+                pendingFrames=reusable;pendingSource=image;pendingFrost=frost[2];optionalTrimmed=false;
+                if(recent!=null&&recent.image.get()==image)recent.rememberFrames(reusable);
+                forgetTrimmedFrames();if(listener!=null)listener.run();Log.i(TAG,"Reused optional textures after trim");return;
+            }
+        }
+        forgetTrimmedFrames();
+        // A weak miss after pressure must not immediately allocate 16 textures
+        // again. The mandatory frost cohort keeps rendering during recovery.
+        if(android.os.SystemClock.uptimeMillis()-optionalTrimAt<OPTIONAL_RECOVERY_QUIET_MS)return;
         Cohort cohort=new Cohort(image);cohort.frost=frost;
         optionalCohort=cohort;optionalRequest=generation;optionalTrimmed=false;
         prepareOptionalTransitions();
+    }
+    long optionalRecoveryDelayMillis(){
+        if(!optionalTrimmed||closed)return 0L;
+        return Math.max(10_000L,OPTIONAL_RECOVERY_QUIET_MS-(android.os.SystemClock.uptimeMillis()-optionalTrimAt));
     }
     synchronized void start(){
         if(started)return;started=true;int request=++generation;
@@ -164,7 +196,7 @@ final class WallpaperStore {
     private int optionalRequest;
     void prepareOptionalTransitions(){
         Cohort cohort=optionalCohort;int request=optionalRequest,epoch=optionalEpoch;
-        if(cohort==null||closed)return;optionalCohort=null;
+        if(cohort==null||closed)return;optionalCohort=null;++optionalBuilds;
         worker.execute(()->{
             try{
                 Bitmap[] frames=prepareTransitions(cohort.ready,request,epoch);
@@ -243,7 +275,7 @@ final class WallpaperStore {
         if(closed||request!=generation||Thread.currentThread().isInterrupted())throw new IOException("Yêu cầu đã bị thay thế hoặc hủy");
     }
     private void publish(Cohort c){
-        optionalCohort=null;optionalTrimmed=false;recent=new CachedCohort(sourceKey(),c);
+        forgetTrimmedFrames();optionalCohort=null;optionalTrimmed=false;recent=new CachedCohort(sourceKey(),c);
         // No recycle of the old published cohort: RenderThread may still reference it.
         pendingFrames=null;pendingSource=null;pendingFrost=null;
         transitionSource=c.ready;transitionFrost=c.frost[2];transitions=c.frames;frost=c.frost;image=c.ready;
@@ -334,6 +366,13 @@ final class WallpaperStore {
         int[] a=new int[w*h];source.getPixels(a,0,w,0,0,w,h);
         PixelBlur.apply(a,w,h,radius);
         Bitmap out=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);out.setPixels(a,0,w,0,0,w,h);out.setHasAlpha(false);return out;
+    }
+    /** Worker-only popup preparation: Q8 blur and resampling, one final quantization. */
+    static Bitmap popupBlur(Bitmap source,int radius){
+        int w=source.getWidth(),h=source.getHeight(),outW=w*4,outH=h*4;
+        int[] pixels=new int[w*h],output=new int[outW*outH];source.getPixels(pixels,0,w,0,0,w,h);
+        if(!NativeCore.pixelBlurPopup(pixels,w,h,radius,outW,outH,output))throw new IllegalArgumentException("Invalid popup texture size");
+        Bitmap out=Bitmap.createBitmap(outW,outH,Bitmap.Config.ARGB_8888);out.setPixels(output,0,outW,0,0,outW,outH);out.setHasAlpha(false);return out;
     }
     private interface Source{InputStream open()throws IOException;}
     private Bitmap decode(Source source)throws IOException{

@@ -17,7 +17,7 @@ public final class CheckMenuMotion {
         check(pill.x==1700&&pill.y==88&&pill.scaleX==.1f&&pill.alpha==0,"input menu does not begin inside its button");
         MenuMotion.resolveFromScale(1,0,1700,88,960,540,.1f,pill);
         check(pill.x==960&&pill.y==540&&pill.scaleX==1f&&pill.clarity==1,"input menu does not settle in screen center");
-        for(int hz:new int[]{30,60,120}){
+        for(int hz:new int[]{24,30,50,60,90,120,144,165,240,360}){
             SpringValue spring=new SpringValue(0,MenuMotion.OPEN_K,MenuMotion.OPEN_D);spring.aim(1);
             float peak=0;
             for(int i=0;i<hz;i++){spring.update(1f/hz);peak=Math.max(peak,spring.value);}

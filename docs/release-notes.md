@@ -1,14 +1,15 @@
-## pdmvOS 4.2.0
+## pdmvOS 4.3.0
 
-- Tối ưu điều hướng nhanh, hiệu ứng focus, mở/về ứng dụng, artwork và bộ đệm; giữ bố cục và kiểu giao diện đã có.
-- Nền kính dùng chung cho Dock, đồng hồ, cụm nút, toast, menu và hộp thoại; làm mềm viền và chống phân tầng màu. Menu/hộp thoại giữ mức che nền riêng.
-- Cải thiện độ sắc nét và khử răng cưa của biểu tượng, giữ tỷ lệ ảnh ứng dụng và chuẩn bị ảnh chi tiết khi thiết bị đủ tài nguyên.
-- AirPlay chọn profile theo panel và codec; video có thể đạt 4K trên thiết bị/nguồn phù hợp. HEVC được thử giải mã trước khi quảng bá, có fallback khi lỗi.
-- Giữ AirPlay toàn màn hình khi toast hiện; nền toast lấy từ video. Cải thiện lịch xuất khung hình, flush âm thanh và tần số nguồn.
-- Tích hợp Media3 1.11.1 cho video URL/HLS, hỗ trợ MPEG-TS và fMP4/CMAF, xử lý tua, retry và thay Surface trên worker.
-- Giảm quét lại danh sách ứng dụng khi trở về Home liên tiếp, vẫn cập nhật theo sự kiện package và đối chiếu định kỳ. Giải phóng tài nguyên AirPlay khi Activity bị hủy.
-- Đồng bộ công cụ build, kiểm tra release/lint và gói nguồn có khóa phụ thuộc; hỗ trợ Android 8+ và ba ABI ARM64/ARMv7/x86_64.
+- Thêm cài đặt riêng cho pdmvOS: switch âm thanh thao tác, định dạng giờ và quản lý ứng dụng ẩn.
+- Bổ sung xác nhận trước thao tác ẩn, hiện và gỡ ứng dụng; nút destructive dùng màu đỏ, icon ứng dụng nhỏ được bo góc.
+- Làm mịn kính menu/hộp thoại, bỏ lớp hạt nhám; blur Rust giữ độ chính xác màu đến texture đầu ra.
+- Chuyển động lò xo giữ quán tính khi đảo chiều; tinh chỉnh focus, nhấn/thả, menu, hộp thoại và toast. Giữ phong cách giao diện hiện tại.
+- Tối ưu nhịp frame theo màn hình, ưu tiên tần số quét cao cùng tỷ lệ; spinner chạy theo VSYNC. Cache hệ số lò xo Rust không thay kết quả chuyển động.
+- Giới hạn node ngoài màn hình, giải phóng bản ghi capture tạm và chống dựng lại liên tục bộ texture sau áp lực bộ nhớ. Tái sử dụng ảnh còn sống, chỉ dựng lại khi ổn định và đủ tài nguyên.
+- Sửa quyền sở hữu thao tác chạm: hủy, kéo sang mục khác hoặc thay bề mặt không kích hoạt nhầm khi nhả tay.
+- Cải thiện phục hồi HLS khi rời live window bằng vị trí live mặc định.
+- Bổ sung bộ nghiệm thu 19 lượt: hai seed/108 vòng, 3.832 sự kiện với 240 mục giả lập; kiểm tra vòng đời, input, cache, kính và thu hồi bộ nhớ. Các mô hình chuyển động được thử ở 24–360 Hz.
 
-### Phạm vi AirPlay
+### Phạm vi kiểm chứng
 
-Phản chiếu Mac, đồng bộ flash/beep và YouTube qua phản chiếu đã được thử trực tiếp trên Sony BRAVIA. Safari AirPlay video trực tiếp trên Mac hiện báo lỗi tạo phiên; chưa tuyên bố hỗ trợ đầy đủ mọi nguồn/chuẩn AirPlay. iOS, HDR/Atmos, multiroom và nội dung có bảo vệ chưa được nghiệm thu đầy đủ. Log âm thanh vẫn có underrun ở một số lần chuyển trạng thái; chưa có phép đo độ trễ đầu-cuối bằng đồng hồ/camera chung. Xem [kiểm thử và giới hạn](testing.md).
+Bản phát triển đã qua 19/19 lượt trên Sony BRAVIA Android 9, 1080p/60 Hz. Chưa nghiệm thu phần cứng 120/144 Hz; drawer trong bài đảo chiều liên tục vẫn có interval p95 khoảng 33 ms. Không tuyên bố luôn đạt 60 FPS hoặc hỗ trợ mọi nguồn AirPlay. Xem [báo cáo độ mượt](fluidity-2026-12-27.md) và [giới hạn AirPlay](testing.md).

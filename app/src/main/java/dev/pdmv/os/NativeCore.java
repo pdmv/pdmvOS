@@ -8,6 +8,10 @@ final class NativeCore {
 
     private NativeCore() {}
 
+    static native void surfaceMotionPose(int kind,float progress,float velocity,float[] out4);
+
+    static native boolean pixelBlurPopup(int[] source,int w,int h,int radius,int outputW,int outputH,int[] output);
+
     static native void pixelBlurApply(int[] pixels, int width, int height, int radius);
     static native void pixelBlurBlend(int[] low, int[] high, int[] out, int length, int alpha);
 

@@ -68,8 +68,8 @@ public final class MotionProfile {
     }
 
     // Focus: prompt response with a restrained elastic settle.
-    public static final float FOCUS_IN_K=420f, FOCUS_IN_D=30f;
-    public static final float FOCUS_OUT_K=480f, FOCUS_OUT_D=36f;
+    public static final float FOCUS_IN_K=400f, FOCUS_IN_D=28f;
+    public static final float FOCUS_OUT_K=440f, FOCUS_OUT_D=31f;
 
     // Labels are quieter and slightly more damped than tiles.
     public static final float LABEL_IN_K=440f, LABEL_IN_D=40f;
@@ -87,19 +87,23 @@ public final class MotionProfile {
 
     // Press engages immediately but releases with a softer rebound.
     public static final float PRESS_IN_K=900f, PRESS_IN_D=52f;
-    public static final float PRESS_OUT_K=520f,PRESS_OUT_D=30f;
+    public static final float PRESS_OUT_K=420f,PRESS_OUT_D=26f;
 
-    public static final float HEADER_IN_K=420f, HEADER_IN_D=33f;
-    public static final float HEADER_OUT_K=480f,HEADER_OUT_D=37f;
+    public static final float HEADER_IN_K=400f, HEADER_IN_D=28f;
+    public static final float HEADER_OUT_K=440f,HEADER_OUT_D=31f;
 
     // Menus are light surfaces; travel is short and response is immediate.
-    public static final float MENU_OPEN_K=600f, MENU_OPEN_D=46f;
-    public static final float MENU_CLOSE_K=760f,MENU_CLOSE_D=54f;
-    public static final float MENU_SELECTION_K=700f,MENU_SELECTION_D=40f;
+    public static final float MENU_OPEN_K=460f, MENU_OPEN_D=32f;
+    public static final float MENU_CLOSE_K=560f,MENU_CLOSE_D=38f;
+    public static final float MENU_SELECTION_K=540f,MENU_SELECTION_D=34f;
     public static final float LAUNCH_K=480f,LAUNCH_D=40f;
     // Unit-mass underdamped return: momentum crosses equilibrium, then dissipates.
     public static final float RETURN_K=240f,RETURN_D=25f;
 
+    public static final float DIALOG_OPEN_K=300f,DIALOG_OPEN_D=25f;
+    public static final float DIALOG_CLOSE_K=400f,DIALOG_CLOSE_D=34f;
+    public static final float TOAST_OPEN_K=300f,TOAST_OPEN_D=25f;
+    public static final float TOAST_CLOSE_K=360f,TOAST_CLOSE_D=32f;
     public static final float SELECTION_K=620f, SELECTION_D=38f;
 
     // Initial velocity makes the first frame perceptible; no waiting for focus-out.

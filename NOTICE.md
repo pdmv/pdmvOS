@@ -4,7 +4,7 @@
 
 Copyright 2015 The Google Sans Flex Authors.
 
-Hai bản static Regular và SemiBold được tạo từ Google Sans Flex để dùng trên các phiên bản Android TV hỗ trợ. Phân phối theo SIL Open Font License 1.1, kèm toàn văn tại `app/src/main/assets/fonts/OFL.txt`.
+Ba bản static Regular, Medium và SemiBold được tạo từ Google Sans Flex để dùng trên các phiên bản Android TV hỗ trợ. Phân phối theo SIL Open Font License 1.1, kèm toàn văn tại `app/src/main/assets/fonts/OFL.txt`.
 
 Nguồn [Google Fonts](https://github.com/google/fonts/tree/main/ofl/googlesansflex) và [Google Sans Flex](https://github.com/googlefonts/googlesans-flex).
 
